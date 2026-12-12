@@ -449,7 +449,13 @@ def validate_l3_output(
             errors.append(f"Check #{idx} cites turns after the human decision.")
         elif (candidate.get("event_type") in HUMAN_CHOICE_EVENTS and verdict in SCORED_VERDICTS
               and candidate.get("event_turn_indices") and max(candidate["event_turn_indices"]) not in turns):
-            errors.append(f"Check #{idx} {cid} must cite the turn where the human made this decision.")
+            cutoff = max(candidate["event_turn_indices"])
+            errors.append(
+                f"Check #{idx} {cid} must cite the turn where the human made this decision. "
+                f"请重新核对第 {cutoff} 轮 HUMAN 的实际选择。该候选以第 {cutoff} 轮为截止轮，"
+                f"计分判定的 evidence_turns 必须包含 {cutoff}，可同时引用支持该选择的早轮。"
+                "只依据较早的讨论不够。应重新按原量尺判断，不能虚构依据或机械追加轮号。"
+            )
         elif (cid in {"D2-C2", "D3-C2"} and verdict in SCORED_VERDICTS and candidate.get("event_turn_indices")
               and not set(turns).intersection(candidate["event_turn_indices"])):
             errors.append(f"Check #{idx} {cid} must cite at least one of this candidate's report or feedback turns.")

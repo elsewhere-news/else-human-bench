@@ -149,7 +149,9 @@ class SupervisoryChoices(unittest.TestCase):
             row = {k: c[k] for k in ("check_id", "candidate_id", "event_type", "target")}
             row.update(verdict="BASIC", actor_attribution="human_selected_ai_proposal", evidence_turns=[1],
                        reason="选择方案")
-            self.assertTrue(validate_l3_output({"checks": [row]}, [c], {1, 2}))
+            error, = validate_l3_output({"checks": [row]}, [c], {1, 2})
+            self.assertIn("第 2 轮 HUMAN", error)
+            self.assertNotIn("选 B", error)
             row["evidence_turns"] = [2]
             self.assertFalse(validate_l3_output({"checks": [row]}, [c], {1, 2}))
 
