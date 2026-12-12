@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from parsers.antigravity import separate_snapshot_references
 from parsers.common import _EXIT, _tokens
 from pipeline.redaction import redact_data, redact_text
 from pipeline.redacted_identity import redact_record
@@ -35,6 +36,8 @@ class PriorEvidence(NamedTuple):
     source_index: int | None
     inherited_human: str
     execution: str
+    routing_execution: str | None = None
+    assistant_excerpt: str = ""
 
 
 @dataclass
@@ -511,6 +514,7 @@ def build_session_view(
         conversation = {**session, "turns": turns_raw, "context_path": [{"event_id": e} for e in owners]}
     owned = {t["event_id"]: i for i, t in enumerate(turns_raw, 1)}
     shared_records: dict[PriorEvidence, PriorEvidence] = {}
+    routing_previews: dict[str, str | None] = {}
     views: list[TurnView] = []
     for idx, turn in enumerate(turns_raw, 1):
         path = branch_context([conversation], client, sid, turn["event_id"], owners_by_event=owners,
@@ -538,7 +542,11 @@ def build_session_view(
             if source_idx is None:
                 inherited = _render_human_content(v)
             machine = _render_machine_content(v)
-            record = PriorEvidence(eid, source_idx, inherited, machine)
+            if machine not in routing_previews:
+                routing = _render_machine_content(v, for_routing=True)
+                routing_previews[machine] = routing if routing != machine else None
+            record = PriorEvidence(eid, source_idx, inherited, machine, routing_previews[machine],
+                                   _clip(v.assistant_text, 650) if v.assistant_text else "")
             prior.append(shared_records.setdefault(record, record))
         current.prior_evidence = tuple(prior)
         current.user_text = _fold_confirmed_receipts(current.user_text, receipt_hashes)
@@ -655,7 +663,10 @@ def build_calibration_view(sample: dict, case: dict | None = None) -> tuple[Sess
     return view, main_seq_indices, expected
 
 
-def _format_compact_steps(turn: TurnView) -> list[str]:
+ROUTINE_PREVIEW_CHARS = 160
+
+
+def _format_compact_steps(turn: TurnView, *, for_routing: bool = False) -> list[str]:
     """Render high-signal tool evidence compactly without routine step JSON boilerplate."""
     if turn.step_stats.get("total", 0) <= 0:
         return []
@@ -680,6 +691,7 @@ def _format_compact_steps(turn: TurnView) -> list[str]:
 
     details = []
     ordinary = None
+    in_backend_steps = False
     for step in turn.steps_summary:
         tool = str(step.get("tool") or "tool")
         vis = str(step.get("receipt_visibility") or "unconfirmed")
@@ -706,6 +718,20 @@ def _format_compact_steps(turn: TurnView) -> list[str]:
         if label == "STEP" and vis != "backend_returned_only" and not step.get("missing_external_fields"):
             ordinary = f"  - {label}{vis_tag}({tool}): {summary}"
             continue
+        # Only routine successes share a visibility header. L2 sees a labelled
+        # preview of long commands not shown to the human. L3 keeps the originals.
+        # Tests, writes, errors, skill reads and incomplete receipts stay intact.
+        if (label == "STEP" and vis == "backend_returned_only" and outcome == "success"
+                and step.get("ordinal") is not None and not step.get("missing_external_fields")
+                and not step.get("diagnostic") and not step.get("test_result")):
+            if not in_backend_steps:
+                details.append("  - STEP: outcome=success receipt_visibility=backend_returned_only")
+            if for_routing and len(summary) > ROUTINE_PREVIEW_CHARS:
+                summary = _clip(summary, ROUTINE_PREVIEW_CHARS)
+            details.append(f"    #{step['ordinal']} {tool}: {summary}")
+            in_backend_steps = True
+            continue
+        in_backend_steps = False
         parts = [f"  - {label}{vis_tag}({tool}): {summary}",
                  f"outcome={outcome} receipt_visibility={vis}"]
         if step.get("ordinal") is not None:
@@ -737,9 +763,23 @@ def _render_human_content(turn: TurnView) -> str:
     if turn.image_count:
         lines.append(f"[IMAGE_COUNT]: {turn.image_count}")
     if turn.answer_parts:
-        lines.append(f"[STRUCTURED_ANSWER_OR_COMMENTS]: {json.dumps(turn.answer_parts, ensure_ascii=False)}")
+        parts = []
+        for part in turn.answer_parts:
+            if isinstance(part, dict) and part.get("quoted_text"):
+                lines.append("[QUOTED_REFERENCE_NOT_AUTHORED]: " + json.dumps(part["quoted_text"], ensure_ascii=False))
+                if part.get("kind") == "quoted_reference":
+                    continue
+                part = {k: v for k, v in part.items() if k != "quoted_text"}
+            parts.append(part)
+        if parts:
+            lines.append(f"[STRUCTURED_ANSWER_OR_COMMENTS]: {json.dumps(parts, ensure_ascii=False)}")
     lines.append(f"HUMAN:\n{turn.user_text or '(empty text; see attachments/comments)'}")
     return "\n".join(lines)
+
+
+def render_prior_brief(turn: TurnView) -> str:
+    """A prior human instruction without assistant text or subsequent tool activity."""
+    return f"### [PRIOR_BRIEF #{turn.turn_index}] (text_status={turn.user_text_status})\n" + _render_human_content(turn)
 
 
 def repeated_input_notes(turns: list[TurnView]) -> list[str]:
@@ -748,8 +788,8 @@ def repeated_input_notes(turns: list[TurnView]) -> list[str]:
             for turn in turns if turn.prior_input_match]
 
 
-def _render_machine_content(turn: TurnView, assistant_limit: int = 900) -> str:
-    lines = _format_compact_steps(turn)
+def _render_machine_content(turn: TurnView, assistant_limit: int = 900, *, for_routing=False) -> str:
+    lines = _format_compact_steps(turn, for_routing=for_routing)
     if turn.human_gates:
         lines.append(f"[HUMAN_GATES]: {json.dumps(turn.human_gates, ensure_ascii=False)}")
     if turn.assistant_text:
@@ -763,6 +803,7 @@ def render_turn_block(
     role_tag: str = "TURN",
     assistant_limit: int = 900,
     include_response: bool = True,
+    for_routing: bool = False,
 ) -> str:
     """Render all authored human text, including structured comments and constraints."""
     lines = [f"### [{role_tag} #{turn.turn_index}] (status={turn.evidence_status}, text_status={turn.user_text_status})"]
@@ -773,11 +814,12 @@ def render_turn_block(
                  for m in turn.context_before_messages if m.get("text"))
     lines.append(_render_human_content(turn))
     if include_response:
-        lines.append(_render_machine_content(turn, assistant_limit))
+        lines.append(_render_machine_content(turn, assistant_limit, for_routing=for_routing))
     return "\n".join(line for line in lines if line)
 
 
 def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnView | None = None,
+                            for_routing: bool = False,
                             omit_prior_receipts: set[tuple[str, str]] | None = None) -> list[str]:
     """Render newly available machine evidence at the human submission where it is known.
 
@@ -793,7 +835,7 @@ def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnVi
     for role, t in turns:
         for pos, record in enumerate(t.prior_evidence):
             eid, source_idx, inherited = record.event_id, record.source_index, record.inherited_human
-            machine = record.execution
+            machine = record.routing_execution if for_routing and record.routing_execution else record.execution
             if omit_prior_receipts and (eid, machine) in omit_prior_receipts:
                 machine = f"[INPUT_LIMIT: 此历史机器回执未附，{len(machine)} 字符；原件保存在快照中。]"
             if source_idx is not None and source_idx not in selected and pos != len(t.prior_evidence) - 1:
@@ -808,11 +850,11 @@ def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnVi
         # Synthetic calibration rows encode replies in transcript order. A decision
         # must never see its own subsequent reply or the following human submission.
         include_response = cutoff is None or t.turn_index < cutoff.turn_index or t.as_of_submission
-        rendered.append(render_turn_block(t, role_tag=role, include_response=include_response))
+        rendered.append(render_turn_block(t, role_tag=role, include_response=include_response, for_routing=for_routing))
         # A later submission can inherit the exact machine block already printed
         # at its source turn. Retain any change in bytes or receipt visibility.
         if include_response and t.as_of_submission and t.evidence_status != "unscorable_evidence_gap":
-            direct = _render_machine_content(t)
+            direct = _render_machine_content(t, for_routing=for_routing)
             if direct:
                 inherited, _ = seen.get(t.event_id, ("", ""))
                 seen[t.event_id] = (inherited, direct)
@@ -828,7 +870,10 @@ def load_snapshot_sessions(
     raw_path = folder / "raw_telemetry.json"
     manifest_path = folder / "manifest.json"
     manifest_bytes = manifest_path.read_bytes() if manifest_path.is_file() else b""
-    declarations = json.loads(manifest_bytes).get("files", {}) if manifest_bytes else {}
+    manifest = json.loads(manifest_bytes) if manifest_bytes else {}
+    declarations = manifest.get("files", {})
+    revision = manifest.get("l1_revision")
+    legacy_envelopes = revision is None or (type(revision) is int and revision < 6)
     canonical_hash = hashlib.sha256()
     sessions = []
     with canon_path.open("rb") as stream:
@@ -839,6 +884,8 @@ def load_snapshot_sessions(
                 # Verify the original bytes for snapshot identity, but only expose sanitized
                 # in-memory values to semantic processing, including historical snapshots.
                 safe = redact_record(row)
+                if legacy_envelopes:
+                    separate_snapshot_references(safe)
                 sessions.append(project_session(safe) if project_session is not None else safe)
     raw_bytes = raw_path.read_bytes() if raw_path.exists() else None
     actual = {canon_path.name: canonical_hash.hexdigest(),

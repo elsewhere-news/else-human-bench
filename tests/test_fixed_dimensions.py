@@ -6,8 +6,17 @@ import unittest
 from scripts.build_report import render_html
 from semantic.scoring import aggregate_scores, credit_factor, dimension_status_description, render_profile_markdown
 from semantic.research_contract import validate_research_submission
+from semantic.schemas import CHECKS
 from semantic.submission import build_research_submission, render_submission_preview
 from tests.test_research_contract import read_sample
+
+
+def source_session(key, rows):
+    """Each fictional decision has one underlying L2 trigger."""
+    events = [dict(event_type=CHECKS[row["checks"][0]["check_id"]]["event_type"],
+                   target=row["ep_uid"], turn_indices=[i]) for i, row in enumerate(rows, 1)]
+    return [{"session_key": key, "episodes": [
+        {"u_start": 1, "u_end": len(events), "stage": "S4", "events": events}]}]
 
 
 def evaluation(fifth_weights, *, web=True, override=None):
@@ -20,7 +29,7 @@ def evaluation(fifth_weights, *, web=True, override=None):
                 {"check_id": f"D{dim}-C1", "target": "draft", "verdict": "FAIL" if i == 0 else "STRONG",
                  "actor_attribution": "human_authored"}]})
     key = ["chatgpt" if web else "codex", "fiction"]
-    l2 = [{"session_key": key, "episodes": [{"u_start": 1, "u_end": len(rows), "stage": "S4"}]}]
+    l2 = source_session(key, rows)
     gaps = ["d5_projects_or_custom_instructions_not_in_export"] if web else []
     l3 = [{"session_key": key, "source_blind_spots": gaps, "episodes": rows}]
     report = aggregate_scores(l2, l3, capture_degraded_override=override)
@@ -63,11 +72,11 @@ class FixedDimensionsTests(unittest.TestCase):
         for n, credit, expected in ((4, 80, 16), (5, 100, 20), (6, 100, 20), (7, 100, 20), (8, 100, 20)):
             for dim in ("D1", "D2", "D3", "D4", "D5"):
                 with self.subTest(n=n, dim=dim):
-                    l2 = [{"session_key": ["test", "display"], "episodes": []}]
                     l3 = [{"session_key": ["test", "display"], "episodes": [
                         {"ep_uid": f"check-{i}", "checks": [
                             {"check_id": f"{dim}-C1", "target": "a", "verdict": "STRONG",
                              "actor_attribution": "human_authored"}]} for i in range(n)]}]
+                    l2 = source_session(l3[0]["session_key"], l3[0]["episodes"])
                     report = aggregate_scores(l2, l3)
                     profile = report["dimensions"][dim]
                     self.assertEqual(profile["credit_score_pct"], credit)
@@ -118,10 +127,11 @@ class FixedDimensionsTests(unittest.TestCase):
                        "verdict": "BASIC", "actor_attribution": "human_authored"}]}
                       for i, count in enumerate(counts, 1) for j in range(count)]
             l3 = [{"session_key": ["test", "all"], "episodes": checks}]
-            report = aggregate_scores([], l3)
+            l2 = source_session(l3[0]["session_key"], checks)
+            report = aggregate_scores(l2, l3)
             self.assertEqual(report["composite"]["final_score_pct"], 50)
             self.assertEqual(report["composite"]["graduation_status"], expected)
-            build_research_submission(report, [], l3, raw_telemetry={"M1": {}})
+            build_research_submission(report, l2, l3, raw_telemetry={"M1": {}})
 
     def test_receiver_rejects_legacy_exemption_in_new_scores(self):
         old = read_sample("provisional")

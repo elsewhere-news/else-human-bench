@@ -32,12 +32,12 @@
           "properties": {
             "l1_revision": {"$ref": "#/definitions/nullableCount"},
             "metrics_revision": {"$ref": "#/definitions/nullableCount"},
-            "l2_spec_version": {"enum": ["3.0", "3.1", null]},
-            "l3_rubric_version": {"enum": ["3.0", "3.1", null]},
+            "l2_spec_version": {"enum": ["3.0", "3.1", "3.2", null]},
+            "l3_rubric_version": {"enum": ["3.0", "3.1", "3.2", null]},
             "scoring_version": {
               "enum": ["3.0", "4.0", "4.1"]
             },
-            "sampling_design_version": {"type": "integer", "enum": [1, 2, 3, 4, 5]}
+            "sampling_design_version": {"type": "integer", "enum": [1, 2, 3, 4, 5, 6]}
           },
           "required": ["l1_revision", "metrics_revision", "l2_spec_version", "l3_rubric_version", "scoring_version"]
         },
@@ -493,6 +493,32 @@
                 "weight_sq_sum"
               ]
             },
+            "D4-C2": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strong": {"$ref": "#/definitions/count"},
+                "basic": {"$ref": "#/definitions/count"},
+                "fail": {"$ref": "#/definitions/count"},
+                "excluded_model_only": {"$ref": "#/definitions/count"},
+                "not_triggered_count": {"$ref": "#/definitions/count"},
+                "weighted_strong": {"$ref": "#/definitions/nullableNumber"},
+                "weighted_basic": {"$ref": "#/definitions/nullableNumber"},
+                "weighted_fail": {"$ref": "#/definitions/nullableNumber"},
+                "weight_sq_sum": {"$ref": "#/definitions/nullableNumber"}
+              },
+              "required": [
+                "strong",
+                "basic",
+                "fail",
+                "excluded_model_only",
+                "not_triggered_count",
+                "weighted_strong",
+                "weighted_basic",
+                "weighted_fail",
+                "weight_sq_sum"
+              ]
+            },
             "D5-C1": {
               "type": "object",
               "additionalProperties": false,
@@ -695,6 +721,10 @@
             "delivery_or_release_gate": {"$ref": "#/definitions/count"},
             "revision_feedback": {"$ref": "#/definitions/count"},
             "decision_fork": {"$ref": "#/definitions/count"},
+            "verification_design": {"$ref": "#/definitions/count"},
+            "delegation_scope": {"$ref": "#/definitions/count"},
+            "review_capacity": {"$ref": "#/definitions/count"},
+            "method_design": {"$ref": "#/definitions/count"},
             "method_reuse_opportunity": {"$ref": "#/definitions/count"},
             "cross_session_handoff": {"$ref": "#/definitions/count"}
           },
@@ -723,6 +753,10 @@
             "delivery_or_release_gate": {"$ref": "#/definitions/count"},
             "revision_feedback": {"$ref": "#/definitions/count"},
             "decision_fork": {"$ref": "#/definitions/count"},
+            "verification_design": {"$ref": "#/definitions/count"},
+            "delegation_scope": {"$ref": "#/definitions/count"},
+            "review_capacity": {"$ref": "#/definitions/count"},
+            "method_design": {"$ref": "#/definitions/count"},
             "method_reuse_opportunity": {"$ref": "#/definitions/count"},
             "cross_session_handoff": {"$ref": "#/definitions/count"}
           },
@@ -1296,6 +1330,10 @@
         "delivery_or_release_gate": {"$ref": "#/definitions/nullableNumber"},
         "revision_feedback": {"$ref": "#/definitions/nullableNumber"},
         "decision_fork": {"$ref": "#/definitions/nullableNumber"},
+        "verification_design": {"$ref": "#/definitions/nullableNumber"},
+        "delegation_scope": {"$ref": "#/definitions/nullableNumber"},
+        "review_capacity": {"$ref": "#/definitions/nullableNumber"},
+        "method_design": {"$ref": "#/definitions/nullableNumber"},
         "method_reuse_opportunity": {"$ref": "#/definitions/nullableNumber"},
         "cross_session_handoff": {"$ref": "#/definitions/nullableNumber"}
       },

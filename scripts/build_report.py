@@ -21,6 +21,7 @@ from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
 from semantic.submission import load_bound_snapshot
 from semantic.scoring import (
+    ACTION_LABELS, action_notes,
     coverage_credit_description,
     dimension_credit_description,
     dimension_status_description,
@@ -47,54 +48,79 @@ CLIENT_LABELS = {
 
 CHECK_COACHING = {
     "D1-C1": {
-        "habit_title": "开工前补一句“做到什么样算完”",
-        "habit_body": "不用写长文档，在委托末尾加一句可检验的完成态或结构预期，方便核对结果。",
+        "habit_title": "说清这一步要解决什么",
+        "habit_body": "探索时可以先让助手采访你，弄清分歧。开始制作时，说明怎么判断已经完成。",
     },
     "D1-C2": {
-        "habit_title": "把关键私有前提放在第一轮",
-        "habit_body": "受众是谁、哪份数据为准、有哪些已有约束，提前贴齐最小必要上下文，避免 AI 盲猜。",
+        "habit_title": "补充助手自己查不到的前提",
+        "habit_body": "说出未记录的决定、受众或本次采用的数据口径。已有材料能查明的细节无需复述。",
     },
     "D1-C3": {
-        "habit_title": "高风险开工前多说半句“不要做什么”",
-        "habit_body": "删文件先定保留清单；改核心代码/配置先写兼容禁区；写对外内容先划定禁区和语气红线。",
+        "habit_title": "让约束对准实际风险",
+        "habit_body": "改动前说明必须保留的内容、兼容要求或禁止操作，只列真正需要遵守的限制。",
     },
     "D2-C1": {
-        "habit_title": "遇到估算或断言多追问一句依据",
-        "habit_body": "看到 AI 给出关键数字、结论或架构权衡时，随口确认“前提是什么、有没有反例”。",
+        "habit_title": "给关键假设设计一次检验",
+        "habit_body": "指出哪条假设会改变结论，再给出反例或能区分不同解释的比较方法。",
     },
     "D2-C2": {
-        "habit_title": "报故障带齐“实际 vs 预期 + 现场”",
-        "habit_body": "一次给全报错片段/截图、实际表现和期望结果，比反复说“还是不行”快得多。",
+        "habit_title": "报障时说明现象、预期和证据",
+        "habit_body": "给出可重现的步骤、截图或报错，也可以精确指向助手能读取的故障记录。",
     },
     "D2-C3": {
-        "habit_title": "连续两轮没进展就先叫停换诊断路径",
-        "habit_body": "打断空转，要求 AI 先做最小隔离验证定位根因，拒绝只掩盖表象的硬截断补丁。",
+        "habit_title": "遇到空转，换一种排查方法",
+        "habit_body": "找一个能区分根因的检查。需要重新开始时，说明哪些假设已推翻，哪些事实仍可用。",
     },
     "D3-C1": {
-        "habit_title": "推送 / 定稿前多问一句“哪一段没真测”",
-        "habit_body": "非微小改动放行前，确认至少跑过一次针对性验证或亲自抽查关键路径，再执行提交/发布。",
+        "habit_title": "约定如何检查和处理例外",
+        "habit_body": "提前说明核对对象、依据和失败时的处置。放行之前核实与当前风险有关的证据。",
     },
     "D3-C2": {
-        "habit_title": "挑刺落到具体位置与替换标准",
-        "habit_body": "指出“哪一段/哪一栏不妥 + 希望往什么方向改”，再核对改动。",
+        "habit_title": "把修改意见落到具体位置",
+        "habit_body": "指出哪一处有问题，或给出可以直接执行的改法。不同对象分别反馈。",
     },
     "D3-C3": {
-        "habit_title": "定稿前顺手扫一眼边界与连带影响",
-        "habit_body": "问一句“未登录/移动端/老数据/外部读者看到会怎样”，列出与这次改动有关的边界。",
+        "habit_title": "定稿前检查连带影响",
+        "habit_body": "想一想其他角色、设备、语言或旧数据会受什么影响，选择与本次变更有关的边界核查。",
     },
     "D4-C1": {
-        "habit_title": "放权时顺带交代“判断条件与底线”",
-        "habit_body": "不必事事亲力亲为，只需告诉 AI“按什么标准二选一、触碰哪条红线必须停下来问我”。",
+        "habit_title": "说明做或不做的依据",
+        "habit_body": "关键分叉处给出取舍理由或明确的保留范围。决定放弃一项功能也可以体现判断。",
+    },
+    "D4-C2": {
+        "habit_title": "让自主范围配得上风险和审阅能力",
+        "habit_body": "新任务可以先试一批，约定何时停下交还。待审积压时限制在制量，验证稳定后也可以减少干预。",
     },
     "D5-C1": {
-        "habit_title": "把具体做法用到下一批同类任务",
-        "habit_body": "手动重输和调用模板都可以。先核对本批约束，再根据实际问题更新方法。",
+        "habit_title": "提炼能在下一次复用的方法",
+        "habit_body": "手动重输和调用模板都可以。根据实测调整方法，也可以撤下已经多余的步骤。",
     },
     "D5-C2": {
-        "habit_title": "跨会话接力第一句带“三件套”",
-        "habit_body": "新会话开场一句话带清：上次已定结论 + 本次只动哪一块 + 先读哪份文档或路径。",
+        "habit_title": "让下一场能接着做",
+        "habit_body": "让接手者能定位任务、认清已定边界并知道下一步。直接说清或引用已有材料都可以。",
     },
 }
+
+
+def _action_details(report: dict) -> str:
+    actions = report.get("action_evidence") or {}
+    if not actions:
+        return ""
+    rows = []
+    for key, (cid, label) in ACTION_LABELS.items():
+        row = actions[key]
+        counts = "".join(f'<td class="num" data-label="{caption}">{_fmt_int(row.get(field))}</td>'
+                         for field, caption in (("eligible", "可评"), ("selected", "抽中"),
+                                                ("n", "实测"), ("sessions", "会话")))
+        tiers = " / ".join(_fmt_int(row[t]) for t in ("strong", "basic", "fail"))
+        rows.append(f'<tr><td class="mono">{cid}</td><td>{label}</td>{counts}<td class="num">{tiers}</td></tr>')
+    notes = "".join(f"<p>{html.escape(note)}</p>" for note in action_notes(report))
+    return f"""<div class="action-evidence">
+      <h3>具体选择的证据</h3>
+      <p>同一道题可能涉及不同选择，下面分开列出，不另加分。实测只计能归给人的有效判定。机器自行执行不增加次数。</p>
+      <table class="choice-table"><thead><tr><th>题号</th><th>人的选择</th><th class="num">可评</th><th class="num">抽中</th>
+        <th class="num">实测</th><th class="num">会话</th><th class="num">高 / 及 / 败</th></tr></thead>
+        <tbody>{''.join(rows)}</tbody></table>{notes}</div>"""
 
 
 def _describe_dimension_dynamic(dim_id: str, d: dict, all_checks: dict, scoring_version: str | None = None) -> str:
@@ -106,6 +132,11 @@ def _describe_dimension_dynamic(dim_id: str, d: dict, all_checks: dict, scoring_
     base = f"实测 {n} 题" + (f"，来自 {sessions} 场会话" if sessions is not None else "")
     if d.get("largest_session_share_pct") is not None:
         base += f"，单场权重最高 {d['largest_session_share_pct']:.1f}%"
+    if dim_id == "D4" and "D4-C2" in all_checks:
+        choice = all_checks["D4-C1"].get("n", 0)
+        delegation = all_checks["D4-C2"].get("n", 0)
+        if bool(choice) != bool(delegation):
+            base += "，只观察到" + ("方向取舍" if choice else "授权与监督")
     if sc is None:
         return f"{dimension_status_description(d, scoring_version)}。{base}。"
     observed = sum(info["dimension"] == dim_id and bool(info["n"]) for info in all_checks.values())
@@ -239,6 +270,8 @@ def _compute_breakdowns(eval_dir: Path, snap_dir: Path | None) -> dict:
     by_client = defaultdict(lambda: {"points": 0.0, "weight": 0.0, "sess": 0, "turns": 0, "s": 0, "b": 0, "f": 0, "ex": 0})
     by_month = defaultdict(lambda: {"points": 0.0, "weight": 0.0, "sess": 0, "s": 0, "b": 0, "f": 0})
     cond_deleg = {"STRONG": 0, "BASIC": 0, "FAIL": 0}
+    # Only the old combined question attributed delegation to D4-C1.
+    delegation_check = "D4-C2" if "D4-C2" in (rep.get("checks") or {}) else "D4-C1"
     ai_select = {"STRONG": 0, "BASIC": 0, "FAIL": 0}
 
     l3_by_key = {tuple(s["session_key"]): s for s in l3s}
@@ -267,7 +300,7 @@ def _compute_breakdowns(eval_dir: Path, snap_dir: Path | None) -> dict:
                     by_month[month]["weight"] += weight
                     by_month[month][k] += 1
                 attr = c.get("actor_attribution")
-                if c.get("check_id") == "D4-C1" and attr == "human_conditional_delegation":
+                if c.get("check_id") == delegation_check and attr == "human_conditional_delegation":
                     cond_deleg[v] += 1
                 elif attr == "human_selected_ai_proposal":
                     ai_select[v] += 1
@@ -510,7 +543,7 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
     m5 = card.get("积累与复用") or {}
     date_span = m1.get("实际观测首末日期") or ["—", "—"]
 
-    # 12-check table rows
+    # Historical reports retain their own inventory.
     check_rows_html = []
     for cid, info in checks.items():
         n = info["n"]
@@ -581,7 +614,7 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
     strength_items_html = []
     for cid, info in top_strengths:
         extra = ""
-        if cid == "D4-C1" and sum(cond_deleg.values()) > 0:
+        if cid == ("D4-C2" if "D4-C2" in checks else "D4-C1") and sum(cond_deleg.values()) > 0:
             ctot = sum(cond_deleg.values())
             cpct = round(cond_deleg["STRONG"] / ctot * 100, 0)
             extra = f" 其中 {ctot} 次有条件放权达高阶比例 {cpct:.0f}%。"
@@ -667,6 +700,8 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
 
     hero_subtitle_html = html.escape(sampling_description(rep) or
         f"覆盖 {cov['sessions_evaluated']} 场会话、{cov['total_turns']} 轮，得到 {comp['total_valid_checks']} 道有效判定。")
+    if (rep.get("sampling") or {}).get("filtered_run"):
+        hero_subtitle_html += " 分数和覆盖只代表所选记录，达到展示门槛也不表示它们能代表全部历史。"
 
     usage = ((rep.get("performance") or {}).get("token_usage") or {}).get("combined") or {}
     usage_note = ""
@@ -675,6 +710,17 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
         observed_tokens = _fmt_int(usage["observed_tokens"]["total_tokens"])
         usage_note = (f"<p>本次评测尝试了 {usage['attempts']} 次模型调用，其中 {count} 次有总用量回执，"
                       f"已知小计为 {observed_tokens} Token。该数与下方历史用量分开统计，无法直接换算订阅额度。</p>")
+        perf = rep["performance"]
+        reviews = perf.get("l2_action_review_usage") or {}
+        if reviews.get("attempts"):
+            usage_note += (f"<p>其中动作复核尝试 {_fmt_int(reviews['attempts'])} 次，"
+                           f"{_fmt_int(reviews['observations']['total_tokens'])} 次有总用量回执，"
+                           f"小计 {_fmt_int(reviews['observed_tokens']['total_tokens'])} Token，已包含在上方合计中。</p>")
+        hits = (perf.get("l2_session_cache_hits", 0), (rep.get("sampling", {}).get("action_review") or {}).get("cached_batches", 0),
+                perf.get("l3_unit_cache_hits", 0))
+        if any(hits):
+            usage_note += (f"<p>本机缓存复用了 {_fmt_int(hits[0])} 场切分、{_fmt_int(hits[1])} 组动作复核、"
+                           f"{_fmt_int(hits[2])} 个判分单元。上面的用量只涵盖本次新调用。</p>")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -938,6 +984,8 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
     font-size: 12.2px;
   }}
   .tag-strong {{ background: #ECFDF5; color: #047857; }}
+  .action-evidence {{ margin-top: 22px; break-inside: avoid; }}
+  .action-evidence p {{ margin: 6px 0; }}
   .tag-mid {{ background: #EFF6FF; color: #1D4ED8; }}
   .tag-weak {{ background: #FEF2F2; color: #B91C1C; }}
   .stack-bar {{
@@ -1057,6 +1105,29 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
     header.hero, section {{ padding: 20px 18px; }}
     .kpi-grid, .dim-notes-grid, .two-col, .tier-grid, .habits-grid {{ grid-template-columns: 1fr; }}
   }}
+  @media screen and (max-width: 620px) {{
+    .question-table, .choice-table, .question-table tbody, .choice-table tbody {{ display: block; }}
+    .question-table thead, .choice-table thead {{
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+    }}
+    .question-table tr, .choice-table tr {{
+      display: grid; gap: 5px 10px; align-items: center; padding: 11px 0;
+      border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums;
+    }}
+    .question-table td, .choice-table td {{ padding: 0; border: 0; }}
+    .question-table .mono, .choice-table .mono {{ white-space: nowrap; }}
+    .question-table tr {{ grid-template-columns: max-content minmax(0, 1fr) max-content; }}
+    .question-table td:nth-child(4) {{ grid-column: 1 / 3; }}
+    .question-table .stack-bar {{ width: 100%; height: 7px; }}
+    .choice-table tr {{ grid-template-columns: repeat(4, minmax(0, 1fr)); }}
+    .choice-table td:nth-child(2) {{ grid-column: 2 / 5; }}
+    .choice-table td[data-label] {{ grid-row: 2; text-align: left; }}
+    .choice-table td[data-label]::before {{ content: attr(data-label) " "; color: var(--muted); font-size: 11px; }}
+    .choice-table td:last-child {{ grid-column: 1 / 5; text-align: left; font-size: 12px; }}
+    .choice-table td:last-child::before {{ content: "高 / 及 / 败　"; color: var(--muted); }}
+    .legend {{ flex-wrap: wrap; gap: 6px 14px; }}
+    section {{ overflow-wrap: anywhere; }}
+  }}
   @media print {{
     * {{
       -webkit-print-color-adjust: exact !important;
@@ -1168,14 +1239,14 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
   </section>
 
   <section>
-    <h2><span class="sec-num">04</span>12 道题的得分与样本</h2>
+    <h2><span class="sec-num">04</span>{len(checks)} 道题的得分与样本</h2>
     <p>题目得分按抽中概率加权。色条和次数统计实际判定，不能直接用次数反推加权分。</p>
     <div class="legend">
       <span><i class="dot" style="background:var(--strong)"></i>高阶 (1.0)</span>
       <span><i class="dot" style="background:#F59E0B"></i>及格 (0.5)</span>
       <span><i class="dot" style="background:var(--fail)"></i>失败 (0.0)</span>
     </div>
-    <table>
+    <table class="question-table">
       <thead>
         <tr>
           <th style="width:66px;">编号</th>
@@ -1189,6 +1260,7 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
         {''.join(check_rows_html)}
       </tbody>
     </table>
+    {_action_details(rep)}
   </section>
 
   <section>

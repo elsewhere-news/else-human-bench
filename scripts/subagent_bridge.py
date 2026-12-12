@@ -6,7 +6,7 @@ Subcommands:
   export-canary         Check canary cache or export 20-case synthetic canary prompts for host subagents
   score-canary          Score host-subagent synthetic canary outputs and update persistent SQLite cache
   export-l2             Export cache-aware L2 windows in bounded worker packets
-  import-l2-export-l3   Validate L2 outputs (exit 2 w/ retry shards on error) and export bounded packets of isolated L3 decision items
+  import-l2-export-l3   Validate L2, request action reviews if needed, then export L3 (exit 2 on receipt errors)
   import-l3-score       Validate L3 outputs (exit 2 w/ retry shards on error), score, build submission & optional HTML
 """
 from __future__ import annotations

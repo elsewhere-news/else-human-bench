@@ -1,5 +1,6 @@
 """Google Antigravity's local App, CLI and IDE step transcripts. No cloud access."""
 from pathlib import Path
+import re
 
 from ._transcript import add_text, close_turn, count, rows, touch, utc
 from .common import finish_step, make_step, make_turn
@@ -7,6 +8,44 @@ from .common import finish_step, make_step, make_turn
 ROOTS = {"antigravity": "antigravity_app", "antigravity-cli": "antigravity_cli",
          "antigravity-ide": "antigravity_ide"}
 NAMES = {"transcript.jsonl", "transcript_full.jsonl"}
+
+_ENVELOPE = re.compile(
+    r"\A\s*<USER_REQUEST>(.*?)</USER_REQUEST>\s*"
+    r"<ADDITIONAL_METADATA>\s*The current local time is:[^\r\n<]*"
+    r"(.*?)</ADDITIONAL_METADATA>\s*(?:<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>\s*)?\Z", re.S,
+)
+_QUOTED = re.compile(
+    r"(?ms)^[ \t]*@\[Quote\] is a \[Text Block\]:[ \t]*(.*?)"
+    r"(?=^[ \t]*(?:@\[[^\n\]]+\] is a |The user has uploaded |You can embed this image )|\Z)"
+)
+
+
+def split_desktop_input(text):
+    """Separate native references from the request. Never strip a pasted example."""
+    if not isinstance(text, str) or not text.lstrip().startswith("<USER_REQUEST>"):
+        return text, []
+    match = _ENVELOPE.fullmatch(text)
+    if not match:
+        return text, []
+    authored, metadata = match.groups()
+    refs = [{"kind": "quoted_reference", "quoted_text": value.strip()}
+            for value in _QUOTED.findall(metadata) if value.strip()]
+    return authored.strip(), refs
+
+
+def separate_snapshot_references(session):
+    """Repair pre-revision-6 evidence in memory only, including alternate branches."""
+    if session.get("client") not in ROOTS.values():
+        return
+    for group in ("turns", "context_only_turns"):
+        for turn in session.get(group, ()):
+            for row in (turn, *turn.get("alternate_views", {}).values()):
+                old = row.get("user_text")
+                body, references = split_desktop_input(old)
+                if body != old:
+                    row["user_text"] = body
+                    if references:
+                        row["answer_parts"] = [*(row.get("answer_parts") or []), *references]
 
 
 def _layout(path):
@@ -58,12 +97,17 @@ def read_discovered(path, audit):
             if source != "USER_EXPLICIT":
                 count(audit, "nonhuman_or_unknown_inputs")
                 continue
-            if text.startswith("<USER_REQUEST>") and text.endswith("</USER_REQUEST>"):
+            original = text
+            text, refs = split_desktop_input(text)
+            if text == original and text.startswith("<USER_REQUEST>") and text.endswith("</USER_REQUEST>"):
                 text = text[len("<USER_REQUEST>"):-len("</USER_REQUEST>")]
             media = [obj for obj in event.get("media") or [] if isinstance(obj, dict)]
-            if not text.strip() and not media:
+            if not text.strip() and not media and not refs:
                 continue
             current = make_turn(ts, text)
+            if refs:
+                current["answer_parts"] = refs
+                count(audit, "user_inputs_with_quoted_references")
             current.update(user_message_id=mid, image_count=sum(str(m.get("mime_type", "")).startswith("image/") for m in media),
                            attached_files=[m["uri"] for m in media if isinstance(m.get("uri"),str)],
                            tool_history_status="partial", source_locator={"path":str(p), "record":ordinal, "step_index":seq},

@@ -55,6 +55,7 @@ class ResearchExportTests(unittest.TestCase):
                 for index, (verdict, weight) in enumerate(zip(("STRONG", "BASIC", "FAIL"), weights), start=1)
             ],
         }]
+        l2[0]["episodes"][1]["events"].append({"event_type": "method_reuse_opportunity", "target": "template"})
         l3[0]["episodes"][1]["excluded_model_only"] = [{"check_id": "D5-C1"}]
         report = aggregate_scores(
             l2, l3, l3_model="synthetic@example.test",
@@ -153,7 +154,7 @@ class ResearchExportTests(unittest.TestCase):
                 self.assertNotIn(field, sampling)
                 self.assertNotIn("unit", sampling["episodes"])
                 self.assertNotIn("limit", sampling["episodes"])
-        for version in (True, 6):
+        for version in (True, 7):
             with self.subTest(invalid_version=version):
                 invalid = aggregate_scores([], [], sampling_meta={field: version})
                 with self.assertRaisesRegex(ValueError, "sampling_design_version"):
@@ -166,7 +167,7 @@ class ResearchExportTests(unittest.TestCase):
             ({"unit": "work_arc", "limit": None}, {"limit": None}),
             ({"unit": "decision_point", "max_episodes": None}, {}),
         ):
-            for version in (4, 5):
+            for version in (4, 5, 6):
                 with self.subTest(metadata=metadata, version=version):
                     report = aggregate_scores([], [], sampling_meta={"sampling_design_version": version, "episodes": {
                         **metadata, "decision_ids": ["offline-private-decision"],

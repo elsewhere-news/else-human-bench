@@ -11,9 +11,10 @@ from typing import Any
 from .context_builder import _is_metadata_only_turn
 from .candidates import build_candidate_checks
 from .l3_judge import decision_point_id, group_candidates_by_decision
-from .schemas import CHECKS, DIMENSIONS
+from .method_evidence import linked_method_keys, method_change_keys
+from .schemas import CHECKS, DIMENSIONS, EVENT_TYPES
 
-SAMPLING_DESIGN_VERSION = 5
+SAMPLING_DESIGN_VERSION = 6
 DEFAULT_MAX_SESSIONS = 140
 DEFAULT_MAX_DECISIONS = 555
 DEFAULT_MAX_EPISODES: int | None = None
@@ -127,12 +128,40 @@ def _proportional_quotas(sizes, quota):
     return alloc
 
 
-def _draw_with_quotas(cells, alloc, *, identity, seed, d5_cues=None):
+def _balanced_counts(bounds, seed):
+    """Round per-cell q*m/n together, without changing any inclusion probability.
+
+    Randomized systematic rounding across a random ordering of cells keeps
+    both each count and their sum within one of their expectation. Integer
+    arithmetic gives every fractional starting position exactly equal mass.
+    """
+    denominator = math.lcm(*(n // math.gcd(n, m * q) for n, m, q in bounds.values()))
+    offset = random.Random(f"method-offset|{seed}").randrange(denominator)
+    result = {}
+    for key in sorted(bounds, key=lambda k: (_rank(f"method-order|{seed}", str(k)), k)):
+        n, m, q = bounds[key]
+        result[key], offset = divmod(offset + m * q * denominator // n, denominator)
+    return result
+
+
+def _draw_with_quotas(cells, alloc, *, identity, seed, d5_cues=None, method_changes=None):
     picked, weights, design = [], {}, []
+    if method_changes:
+        counts = _balanced_counts({
+            key: (len(rows), sum(identity(x) in method_changes for x in rows), alloc[key])
+            for key, rows in cells.items()
+        }, seed)
     for key in sorted(cells):
         n, q = len(cells[key]), alloc[key]
         ordered = sorted(cells[key], key=lambda x: (_rank(seed, identity(x)), identity(x)))
         chosen = ordered[:q]
+        if method_changes and q < n:
+            marked = [x for x in ordered if identity(x) in method_changes]
+            rest = [x for x in ordered if identity(x) not in method_changes]
+            k = counts[key]
+            chosen = marked[:k] + rest[:q-k]
+            if len(chosen) != q:
+                raise ArithmeticError("Invalid balanced method allocation")
         row = {"cell": list(key), "population": n, "selected": q, "probability": q / n}
         if d5_cues is not None:
             # Coverage diagnostics only. The selection is already final.
@@ -194,7 +223,7 @@ def _weighted_depth_quotas(sizes: list[int], masses: list[float], quota: int) ->
     return alloc
 
 
-def _sample_month_depth(eligible, cap, salt, d5_cues=None):
+def _sample_month_depth(eligible, cap, salt, d5_cues=None, method_changes=None):
     months = defaultdict(list)
     for session in eligible:
         months[(month_bucket_for_session(session),)].append(session)
@@ -218,7 +247,8 @@ def _sample_month_depth(eligible, cap, salt, d5_cues=None):
         for (depths, members, _), q in zip(groups, alloc):
             cells[month + depths] = members
             quotas[month + depths] = q
-    return _draw_with_quotas(cells, quotas, identity=_session_id, seed=f"sessions|{salt}", d5_cues=d5_cues)
+    return _draw_with_quotas(cells, quotas, identity=_session_id, seed=f"sessions|{salt}", d5_cues=d5_cues,
+                             method_changes=method_changes)
 
 
 @dataclass
@@ -226,14 +256,32 @@ class SamplingPlan:
     selected_sessions: list[dict]
     session_weights: dict[str, float]
     metadata: dict[str, Any]
+    # Local diagnostic only. Identifiers do not belong to the exported metadata.
+    method_leads: set[str] | None = None
 
 
 def _session_id(s):
     return f"{s.get('client', '')}:{s.get('session_id', '')}"
 
 
+@dataclass(frozen=True)
+class _MethodIndex:
+    """Private replay input. Derived once for one immutable, readable population."""
+    population: frozenset[str]
+    changes: frozenset[str]
+    linked: frozenset[str] | None
+
+
+def _index_methods(eligible, raw_telemetry):
+    changes = method_change_keys(eligible)
+    linked = linked_method_keys(eligible, raw_telemetry, changes) if raw_telemetry else None
+    return _MethodIndex(frozenset(map(_session_id, eligible)), frozenset(changes),
+                        frozenset(linked) if linked is not None else None)
+
+
 def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="default", force_full=False,
-                         d5_cues: set[str] | None = None):
+                         d5_cues: set[str] | None = None, raw_telemetry: dict | None = None,
+                         _method_index: _MethodIndex | None = None):
     eligible, excluded = [], Counter()
     for session in sessions:
         ok, why = is_scorable_session(session)
@@ -247,8 +295,13 @@ def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="d
     cap = total if force_full or max_sessions is None else min(total, max_sessions)
     gap = compute_snapshot_gap_stats(sessions)
     depths = Counter(depth_bucket_for_session(s) for s in eligible)
-    selected, weights, strata = _sample_month_depth(eligible, cap, salt, d5_cues=d5_cues)
+    if _method_index is not None and _method_index.population != frozenset(map(_session_id, eligible)):
+        raise ValueError("Method index does not match the eligible population")
+    methods = _method_index or _index_methods(eligible, raw_telemetry)
+    changes, linked = methods.changes, methods.linked
+    selected, weights, strata = _sample_month_depth(eligible, cap, salt, d5_cues=d5_cues, method_changes=changes)
     selected.sort(key=lambda s: (str(s.get("started_at") or ""), _session_id(s)))
+    leads = (d5_cues | changes).intersection(weights) if d5_cues is not None else None
     return SamplingPlan(selected, weights, {
         "sampling_design_version": SAMPLING_DESIGN_VERSION,
         "policy": "full_scorable" if cap == total else "stratified_sessions",
@@ -262,8 +315,14 @@ def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="d
         "population_depth_counts": dict(depths),
         "sampled_depth_counts": dict(Counter(depth_bucket_for_session(s) for s in selected)),
         "sampled_client_counts": dict(Counter(s.get("client", "unknown") for s in selected)),
+        "method_material": {
+            "allocation": "balanced_rounding",
+            "write_sessions": len(changes), "selected_write_sessions": len(changes.intersection(weights)),
+            "later_read_sessions": len(linked) if linked is not None else None,
+            "selected_later_read_sessions": len(linked.intersection(weights)) if linked is not None else None,
+        },
         "strata": strata,
-    })
+    }, method_leads=leads)
 
 
 @dataclass
@@ -276,6 +335,21 @@ class EpisodeSamplingPlan:
 @dataclass
 class DecisionSamplingPlan(EpisodeSamplingPlan):
     selected_points: dict[str, set[int]]
+
+
+def _event_coverage(events_by_unit, selected):
+    """Raw routed candidates by action. Count a gate once, not once per D3 question."""
+    eligible, picked = Counter(), Counter()
+    for uid, events in events_by_unit.items():
+        eligible.update(events)
+        if uid in selected:
+            picked.update(events)
+    return {kind: {"eligible": eligible[kind], "selected": picked[kind]} for kind in EVENT_TYPES}
+
+
+def _action_labels(group):
+    actions = {(c["event_type"], c["target"], tuple(c["event_turn_indices"])) for c in group}
+    return [kind for kind, _, _ in actions]
 
 
 def _decision_question_labels(candidates):
@@ -372,14 +446,59 @@ def _systematic_indices(population: int, quota: int, offset: int) -> list[int]:
     return [(offset + i * population) // quota for i in range(quota)]
 
 
-def _draw_decision_cells(cells, limits, inventory, salt):
+_ACTION_STRATA = {"D3-C1": "verification_design", "D4-C2": "review_capacity", "D5-C1": "method_design"}
+
+
+def _block_allocations(sizes, population, quota, offset):
+    """Systematically round the seats for consecutive groups of equal-size session blocks.
+
+    A group of g blocks of b points receives floor or ceil(g*b*q/n)
+    seats. A uniform offset remains uniform after each integer translation.
+    Equal sharing and a random prefix for the remainder therefore give each
+    block b*q/n seats in expectation, always within one of that value.
+    """
+    if not 0 < quota <= population or not 0 <= offset < population:
+        raise ValueError("Invalid block allocation bounds")
+    for key in sorted(sizes):
+        _, size = key
+        groups = sizes[key]
+        seats, offset = divmod(offset + quota * size * len(groups), population)
+        base, extra = divmod(seats, len(groups))
+        yield key, base, extra
+
+
+def _ranked_block_draw(members, q, offset, inventory, salt, question, action_labels):
+    """Keep stable random prefixes when a nearby edit changes the population.
+
+    Allocate by action subtype first, then by the number of points in a
+    session. Use independent ranks for the session and the points within it.
+    Changing a quota no longer shifts every point on a common sampling grid.
+    """
+    action = _ACTION_STRATA.get(question)
+    blocks = defaultdict(list)
+    for uid in members:
+        subtype = int(bool(action and action_labels and action not in action_labels[uid]))
+        session = inventory[uid][0].target_key
+        blocks[subtype, session].append(uid)
+    sizes = defaultdict(list)
+    for (subtype, session), uids in blocks.items():
+        sizes[subtype, len(uids)].append(session)
+    selected = []
+    for key, base, extra in _block_allocations(sizes, len(members), q, offset):
+        subtype, _ = key
+        seed = f"block|{salt}|{question}|{subtype}"
+        ordered = sorted(sizes[key], key=lambda session: (_rank(seed, session), session))
+        for index, session in enumerate(ordered):
+            count = base + (index < extra)
+            if count:
+                group = blocks[subtype, session]
+                selected.extend(sorted(group, key=lambda uid: (_rank(f"episodes|{salt}", uid), uid))[:count])
+    return selected
+
+
+def _draw_decision_cells(cells, limits, inventory, salt, action_labels=None):
     """Spread decisions over session blocks without changing point-level probabilities."""
     picked, weights, design = [], {}, []
-    sessions = {view.target_key for view, _, _ in inventory.values()}
-    session_order = {key: _rank(f"block|{salt}", key) for key in sessions}
-
-    def point_order(uid):
-        return session_order[inventory[uid][0].target_key], _rank(f"episodes|{salt}", uid), uid
 
     for key in sorted(cells):
         members = cells[key]
@@ -390,8 +509,7 @@ def _draw_decision_cells(cells, limits, inventory, salt):
         else:
             # The final key component is the question ID or the synthetic pool ID.
             offset = random.Random(f"offset|{salt}|{key[-1]}").randrange(n)
-            ordered = sorted(members, key=point_order)
-            chosen = [ordered[i] for i in _systematic_indices(n, q, offset)]
+            chosen = _ranked_block_draw(members, q, offset, inventory, salt, key[-1], action_labels)
         picked.extend(chosen)
         weights.update(dict.fromkeys(chosen, n / q))
         design.append({"cell": list(key), "population": n, "selected": q, "probability": q / n,
@@ -400,19 +518,25 @@ def _draw_decision_cells(cells, limits, inventory, salt):
 
 
 def plan_decision_sample(pairs, *, max_decisions=DEFAULT_MAX_DECISIONS, salt="default",
-                         session_weights=None) -> DecisionSamplingPlan:
+                         session_weights=None, _verified_candidates: dict[str, list[dict]] | None = None
+                         ) -> DecisionSamplingPlan:
     """Sample causal decision points, retaining every candidate at each selected cutoff."""
     if max_decisions is not None and max_decisions <= 0:
         raise ValueError("max_decisions must be positive; use --full for a census")
-    inventory, candidates = {}, {}
+    inventory, candidates, action_labels = {}, {}, {}
     for view, record in pairs:
         for ep in record["episodes"]:
-            for cutoff, group in group_candidates_by_decision(ep, build_candidate_checks(view, ep)):
+            # Offline census replay can reuse the manifest already rebuilt and
+            # validated against the full branch-specific view for each session.
+            checks = (build_candidate_checks(view, ep) if _verified_candidates is None
+                      else _verified_candidates[ep["ep_uid"]])
+            for cutoff, group in group_candidates_by_decision(ep, checks):
                 uid = decision_point_id(ep["ep_uid"], cutoff)
                 if uid in inventory:
                     raise ValueError("Duplicate decision in sampling population")
                 inventory[uid] = (view, ep["ep_uid"], cutoff)
                 candidates[uid] = {item["check_id"] for item in group}
+                action_labels[uid] = _action_labels(group)
     cap = len(inventory) if max_decisions is None else min(max_decisions, len(inventory))
     cells = defaultdict(list)
     for uid, question in sorted(_decision_question_labels(candidates).items()):
@@ -430,7 +554,7 @@ def plan_decision_sample(pairs, *, max_decisions=DEFAULT_MAX_DECISIONS, salt="de
                                             {d: len(groups) for d, groups in dimensions.items()}, cap)
         limits = {key: n for dim, groups in dimensions.items()
                   for key, n in _decision_question_quotas(groups, quotas[dim]).items()}
-    chosen, conditional, strata = _draw_decision_cells(cells, limits, inventory, salt)
+    chosen, conditional, strata = _draw_decision_cells(cells, limits, inventory, salt, action_labels)
 
     eligible_dims, selected_dims = Counter(), Counter()
     eligible_questions, selected_questions = Counter(), Counter()
@@ -455,8 +579,11 @@ def plan_decision_sample(pairs, *, max_decisions=DEFAULT_MAX_DECISIONS, salt="de
         "stratification": ["primary_dimension", "candidate_question_type"],
         "question_allocation": "pooled_proportional" if pooled else "equal_with_capacity",
         "within_cell_sampling": "systematic_session_blocks",
+        "within_block_sampling": "ranked_prefix_by_block_size",
+        "order_by_action": not pooled,
         "dimension_coverage": {d: {"eligible": eligible_dims[d], "selected": selected_dims[d]} for d in DIMENSIONS},
         "question_coverage": {q: {"eligible": eligible_questions[q], "selected": selected_questions[q]} for q in CHECKS},
+        "event_coverage": _event_coverage(action_labels, weights),
         "strata": strata,
     }, dict(points))
 
@@ -498,6 +625,7 @@ def plan_episode_sample(pairs, *, max_episodes=DEFAULT_MAX_EPISODES, salt="defau
         raise ValueError("max_episodes must be positive; use --full for a census")
     inventory = {}
     dim_counts, event_counts = Counter(), Counter()
+    action_labels = {}
     total_arcs = 0
     for view, record in pairs:
         for ep in record["episodes"]:
@@ -511,6 +639,7 @@ def plan_episode_sample(pairs, *, max_episodes=DEFAULT_MAX_EPISODES, salt="defau
             if uid in inventory:
                 raise ValueError("Duplicate episode identity in sampling population")
             inventory[uid] = (view, events, dims)
+            action_labels[uid] = _action_labels(candidates)
             dim_counts.update(dims)
             event_counts.update({e for _, e in events})
     cap = len(inventory) if force_full or max_episodes is None else min(max_episodes, len(inventory))
@@ -560,5 +689,6 @@ def plan_episode_sample(pairs, *, max_episodes=DEFAULT_MAX_EPISODES, salt="defau
         "eligible_episodes": len(inventory), "selected_episodes": len(weights),
         "stratification": ["rarest_dimension", "rarest_event", "client", "month"],
         "dimension_coverage": {d: {"eligible": dim_counts[d], "selected": selected_dims[d]} for d in DIMENSIONS},
+        "event_coverage": _event_coverage(action_labels, weights),
         "strata": strata,
     })

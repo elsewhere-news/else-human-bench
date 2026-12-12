@@ -32,8 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--model", help="Explicit model identifier for both L2 and L3 (overrides auto-routing)")
     parser.add_argument(
-        "--codex-judge-only", action="store_true",
-        help="Experimental Codex subscription profile with short worker instructions and no shell or web search",
+        "--codex-judge-only", action=argparse.BooleanOptionalAction, default=None,
+        help="Use short evaluation instructions with shell and search disabled (default on Codex). "
+             "Use --no-codex-judge-only to compare with the standard profile.",
     )
     parser.add_argument("--l2-model", help="Explicit model identifier for L2 segmentation only")
     parser.add_argument("--l3-model", help="Explicit model identifier for L3 judging only")
@@ -130,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     routing_meta = redact_data(decision.to_dict())
     if decision.host_harness == "codex_cli":
-        routing_meta["codex_worker_profile"] = "judge_only" if args.codex_judge_only else "default"
+        routing_meta["codex_worker_profile"] = (
+            "judge_only" if getattr(decision.l2_backend, "judge_only", False) else "default"
+        )
     exec_mode = "explicit_api" if decision.host_harness in ("openai_http", "anthropic_http") else "local_cli"
     routing_meta["execution_mode"] = exec_mode
     print(
@@ -176,6 +179,11 @@ def main(argv: list[str] | None = None) -> int:
         f"wall={perf.get('wall_seconds', '?')}s) → {redact_text(str(args.output / 'profile_v1.md'))}"
     )
     usage = perf.get("token_usage") or {}
+    review = report.get("sampling", {}).get("action_review") or {}
+    if review.get("batches"):
+        print(f"[action review] {review['reviewed_points']}/{review['planned_points']} decisions, "
+              f"{perf['l2_action_review_calls']} requests included in L2, "
+              f"{review['failed_sessions']} sessions incomplete")
     if usage.get("combined"):
         total = usage["combined"]
         observed = total["observed_tokens"]["total_tokens"]

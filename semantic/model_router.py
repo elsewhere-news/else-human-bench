@@ -97,6 +97,9 @@ class RoutingDecision:
                 "total_cases",
                 "stage_accuracy",
                 "event_recall",
+                "cutoff_hits",
+                "cutoff_total",
+                "cutoff_recall",
                 "verdict_agreement",
                 "leniency_bias",
                 "forbidden_failures",
@@ -378,7 +381,7 @@ def instantiate_candidate(
     *,
     base_url: str | None = None,
     timeout_seconds: int = 180,
-    codex_judge_only: bool = False,
+    codex_judge_only: bool = True,
 ) -> LLMBackend:
     if cand.backend_name == "codex_cli":
         return CodexCLIBackend(
@@ -516,7 +519,7 @@ def resolve_routed_backends(
     canary_suite_path: Path | str | None = DEFAULT_CANARY_PATH,
     canary_workers: int = 12,
     canary_max_retries: int = 2,
-    codex_judge_only: bool = False,
+    codex_judge_only: bool | None = None,
     profiles_path: Path | str | None = None,
     env: Mapping[str, str] | None = None,
     home_dir: Path | None = None,
@@ -524,7 +527,9 @@ def resolve_routed_backends(
     backend_factory: Callable[[ModelCandidate], LLMBackend] | None = None,
 ) -> RoutingDecision:
     """Silently detect host harness, pick L2/L3 model tiers, run cached synthetic canary, and escalate if needed."""
-    if codex_judge_only:
+    # Default is per-transport. An explicit opt-in still pins Codex, but an
+    # implicit default must never disable the logged-in host/failover policy.
+    if codex_judge_only is True:
         if backend not in ("auto", "codex_cli") or allow_paid_api:
             raise ValueError("--codex-judge-only only supports the Codex subscription CLI")
         backend = "codex_cli"
@@ -544,7 +549,7 @@ def resolve_routed_backends(
 
     make_backend = backend_factory or (
         lambda c: instantiate_candidate(c, base_url=base_url, timeout_seconds=timeout_seconds,
-                                        codex_judge_only=codex_judge_only)
+                                        codex_judge_only=codex_judge_only is not False)
     )
 
     cache_ctx: SemanticCache | None = None

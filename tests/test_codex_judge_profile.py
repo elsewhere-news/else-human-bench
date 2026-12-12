@@ -16,7 +16,7 @@ from tests.test_two_stage_pipeline import FixedTwoPassJudge
 
 class CodexJudgeProfileTests(unittest.TestCase):
     @patch("semantic.llm_client._detect_codex_disable_flags", return_value=())
-    def test_short_instructions_only_in_opt_in_worker(self, _flags):
+    def test_worker_profiles_restrict_tools_only_in_short_profile(self, _flags):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             normal, lean = [CodexCLIBackend(binary="fixture", model="same", judge_only=flag)
@@ -61,3 +61,15 @@ class CodexJudgeProfileTests(unittest.TestCase):
         for backend, paid in (("auto", True), ("claude_cli", False), ("openai_http", False)):
             with self.assertRaisesRegex(ValueError, "Codex subscription"):
                 resolve_routed_backends(backend=backend, allow_paid_api=paid, codex_judge_only=True)
+
+    @patch("semantic.model_router.subscription_cli_ready", return_value=True)
+    @patch("semantic.llm_client._find_binary", return_value="fixture")
+    def test_automatic_short_profile_preserves_host_selection_and_opt_out(self, _find, _status):
+        for host, expected in (("codex_cli", True), ("claude_cli", False)):
+            with patch("semantic.model_router.detect_available_harnesses", return_value=[(host, "original")]):
+                for explicit in (None, False):
+                    route = resolve_routed_backends(backend="auto", model="fiction", skip_canary=True,
+                                                    codex_judge_only=explicit)
+                    self.assertEqual(route.host_harness, host)
+                    for be in (route.l2_backend, route.l3_backend):
+                        self.assertEqual(getattr(be, "judge_only", False), expected and explicit is None)

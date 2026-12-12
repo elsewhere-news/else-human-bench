@@ -148,6 +148,9 @@ class ResearchContractTests(unittest.TestCase):
             profile = record["capability_profile"]
             profile["checks"]["D1-C1"].update(strong=strong, weighted_strong=strong, weight_sq_sum=strong)
             profile["checks"]["D1-C2"].update(fail=40, weighted_fail=40, weight_sq_sum=40)
+            for prefix in ("", "weighted_"):
+                profile[prefix + "event_type_counts"]["framing_request"] = 40
+                profile[prefix + "event_arc_counts"]["framing_request"] = 1
             profile["dimensions"]["D1"].update(effective_n=neff, raw_score_pct=d1_score, credit_score_pct=d1_score)
             profile["composite"].update(reliable_dimensions_count=1, final_score_pct=overall)
             with self.subTest(strong=strong):

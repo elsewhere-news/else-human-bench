@@ -17,6 +17,10 @@ from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_data, redact_text
 
 from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION
+from .action_review import (
+    MAX_ROWS as REVIEW_MAX_ROWS, JOINT_RULES, METHOD_RULES, OBJECT_RULES, activity_rules, apply_reviews, batch_identity,
+    pack_reviews, planned_points, review_prompt, rules_hash as review_rules_hash, validate_review,
+)
 from .cache import SemanticCache
 from .canary import (
     DEFAULT_CANARY_CACHE_PATH,
@@ -27,6 +31,7 @@ from .canary import (
 )
 from .context_builder import SnapshotEvidence, SessionView, build_session_view, index_session_turns, load_snapshot_sessions
 from .repeated_inputs import d5_cue_keys, index_repeated_inputs
+from .method_evidence import design_coverage, method_change_keys
 from .l2_segmenter import (
     L2_BATCH_MAX_SESSIONS,
     pack_l2_work_units,
@@ -179,7 +184,7 @@ def preflight_snapshot(
 
     sessions, raw_telemetry, manifest_sha = load_snapshot_sessions(sdir)
     total_sessions = len(sessions)
-    sample_preview = plan_semantic_sample(sessions, max_sessions=DEFAULT_MAX_SESSIONS)
+    sample_preview = plan_semantic_sample(sessions, max_sessions=DEFAULT_MAX_SESSIONS, raw_telemetry=raw_telemetry)
     sp_meta = sample_preview.metadata
     scorable_sessions = sp_meta["total_scorable_sessions"]
     metadata_only_sessions = sp_meta["excluded_non_scorable_sessions"].get("metadata_only", 0)
@@ -419,7 +424,8 @@ def _load_selected_views(
     repeated_inputs = index_repeated_inputs(sessions)
     plan = plan_semantic_sample(filtered, max_sessions=max_sessions if stratified_sample is None else stratified_sample,
                                 salt=str(sample_seed), force_full=force_full,
-                                d5_cues=d5_cue_keys(sessions, raw_telemetry, repeated_inputs))
+                                d5_cues=d5_cue_keys(sessions, raw_telemetry, repeated_inputs),
+                                raw_telemetry=raw_telemetry)
     selected = plan.selected_sessions
     sampling_meta = {**plan.metadata, "total_snapshot_sessions": len(sessions),
                      "full_snapshot_gap_stats": compute_snapshot_gap_stats(sessions), "selected_sessions": len(selected),
@@ -451,9 +457,45 @@ def _worker_guide(stage: str) -> str:
     return guide.read_text(encoding="utf-8")
 
 
+_REVIEW_PROTOCOL = "action-review-v1"
+_REVIEW_OUTPUT = """
+
+读取分片 input_path，逐项处理。每个 item 有独立的 prompt 数组，id 是数组内短号。
+不混用不同 item 的证据。若有 validation_feedback，按反馈纠正结构错误。
+将 JSON 写到分片中的 output_path。完整复制 binding。每个 item_id 必须且只能返回一次。
+格式 {"binding": <原 binding>, "results": {"<item_id>": {"items": [{"id": 0, "remove": []}]}}}。
+若需移除，remove 中每条是 {"claim":"本项的单个代号","reason":"spec","quote":"本轮原话"}，勿添加其他字段。
+"""
+_JOINT_GUIDE = JOINT_RULES + """
+
+不打分。逐项读取 input_path，将 JSON 写到 output_path。若有 validation_feedback，按反馈纠正结构错误。
+完整复制 binding，每个 item_id 必须且只能返回一次。本包独立核对同轮的两个决定，不能读取其他分片。
+格式 {"binding": <原 binding>, "results": {"<item_id>": {"items": [{"id":0,"direction":"","scope":"","kind":"neither"}]}}}。
+"""
+
+
+def _review_guide(items):
+    # One packet per worker, including on retry. The mode is bound to the input digest.
+    if len(items) != 1:
+        raise ValueError("Review shards require exactly one packet")
+    item = items[0]
+    if item.get("mode") == "overlap":
+        return _JOINT_GUIDE
+    if item.get("mode") in {"action", "method"}:
+        rows = json.loads(item["prompt"])
+        claims = {code for entry in rows for code in entry["claims"]}
+        rules = activity_rules(claims) if item["mode"] == "action" else METHOD_RULES
+        if any(row.get("objects") for row in rows):
+            rules += OBJECT_RULES
+        return rules + _REVIEW_OUTPUT
+    raise ValueError("Unknown action review mode")
+
+
 def _gui_prompt_sha(stage: str, *, compact: bool = True) -> str:
+    if stage == "action_review":
+        return _digest([review_rules_hash(), _REVIEW_OUTPUT, _JOINT_GUIDE, _REVIEW_PROTOCOL])
     if stage == "l2":
-        base = l2_prompt_sha256()
+        base = _digest([l2_prompt_sha256(), review_rules_hash()])
     else:
         base = l3_prompt_sha256() if compact else legacy_l3_prompt_sha256()
     sources = [base, _worker_guide(stage)]
@@ -473,11 +515,13 @@ def _binding(stage: str, model: str, snapshot_sha: str, run_id: str, *, compact:
         "stage": stage,
         "snapshot_manifest_sha256": snapshot_sha,
         "judge_model": model,
-        "spec_version": L2_SPEC_VERSION if stage == "l2" else L3_RUBRIC_VERSION,
+        "spec_version": L2_SPEC_VERSION if stage in ("l2", "action_review") else L3_RUBRIC_VERSION,
         "prompt_sha256": _gui_prompt_sha(stage, compact=compact),
     }
     if stage == "l3" and compact:
         binding["worker_protocol"] = _L3_WORKER_PROTOCOL
+    if stage == "action_review":
+        binding["worker_protocol"] = _REVIEW_PROTOCOL
     return binding
 
 
@@ -522,9 +566,10 @@ def _write_shard(directory: Path, name: str, items: list[dict], stage_binding: d
     shard = {"shard_id": name, "input_path": str(inp), "output_path": packet["output_path"], "binding": packet["binding"],
              "item_ids": [it["item_id"] for it in packet["items"]], "item_count": len(items),
              "size_kb": round(size / 1024, 1), "needs_multi_read": size > soft_max_bytes}
-    if stage_binding.get("worker_protocol") == _L3_WORKER_PROTOCOL:
+    if stage_binding.get("worker_protocol") in (_L3_WORKER_PROTOCOL, _REVIEW_PROTOCOL):
         prompt_path = inp.with_name(f"{name}_prompt.md")
-        _atomic_replace_text(prompt_path, _l3_shard_prompt(packet["items"]))
+        _atomic_replace_text(prompt_path, _review_guide(packet["items"]) if stage_binding["worker_protocol"] == _REVIEW_PROTOCOL
+                             else _l3_shard_prompt(packet["items"]))
         shard["worker_prompt_path"] = str(prompt_path)
     return shard
 
@@ -595,11 +640,13 @@ def _read_shards(manifest: dict) -> tuple[dict, dict, dict]:
                 or out != inp.with_name(shard["shard_id"] + "_out.json")
                 or packet.get("output_path") != str(out) or inp.resolve() != inp or out.resolve() != out):
             raise ValueError("GUI receipt path does not match the actively bound shard.")
-        if expected.get("worker_protocol") == _L3_WORKER_PROTOCOL:
+        if expected.get("worker_protocol") in (_L3_WORKER_PROTOCOL, _REVIEW_PROTOCOL):
             prompt_path = inp.with_name(f"{shard['shard_id']}_prompt.md")
             if (shard.get("worker_prompt_path") != str(prompt_path) or prompt_path.resolve() != prompt_path
-                    or not prompt_path.is_file() or prompt_path.read_text(encoding="utf-8") != _l3_shard_prompt(packet["items"])):
-                raise ValueError("Exported L3 worker rules were modified or are missing; re-export the stage.")
+                    or not prompt_path.is_file() or prompt_path.read_text(encoding="utf-8") != (
+                        _review_guide(packet["items"]) if expected["worker_protocol"] == _REVIEW_PROTOCOL
+                        else _l3_shard_prompt(packet["items"]))):
+                raise ValueError("Exported worker rules were modified or are missing; re-export the stage.")
         try:
             receipt = _read_json(out)
         except FileNotFoundError:
@@ -808,6 +855,71 @@ def export_l2_shards(
     return manifest
 
 
+def _gui_review_actions(pairs, odir, source, cache, *, max_items, soft_bytes, allow_partial):
+    """One bounded review per group, with the same source and removal rules as CLI."""
+    batches = pack_reviews(pairs, max_rows=1 if max_items == 1 else REVIEW_MAX_ROWS,
+                           max_chars=min(16_000, soft_bytes))
+    by_id = {batch_identity(b): b for b in batches}
+    sha, model = source["snapshot_manifest_sha256"], source["judge_model"]
+    run_id = source["binding"]["run_id"]
+    review_binding = _binding("action_review", model, sha, run_id)
+    review_binding["inventory_sha256"] = _digest(list(by_id))
+    manifest_path = odir / "action_review_manifest.json"
+    current = _read_json(manifest_path) if manifest_path.exists() else None
+    active = False
+    if current is not None and current.get("binding", {}).get("parent_run_id") == run_id:
+        existing = current["binding"]
+        expected = {**review_binding, "run_id": existing.get("run_id"), "parent_run_id": run_id}
+        active = existing == expected
+
+    def cache_key(item_id):
+        return dict(stage_kind="host_action_review", manifest_sha256=sha, spec_version=L2_SPEC_VERSION,
+                    judge_model=model, prompt_sha256=review_binding["prompt_sha256"], target_key=item_id)
+
+    answers = {}
+    for item_id, batch in by_id.items():
+        key = cache_key(item_id)
+        hit = cache.get(**key)
+        if (hit and hit[1].get("verified") == _digest([key, hit[0]]) and not validate_review(hit[0], batch)):
+            answers[item_id] = hit[0]
+    warm = len(answers)
+    pending = [{"item_id": key, "target_key": key, "prompt": review_prompt(batch), "mode": batch[0].mode}
+               for key, batch in by_id.items() if key not in answers]
+    if pending and (not active or not set(p["item_id"] for p in pending).issubset(current["pending"])):
+        review_binding["run_id"] = uuid.uuid4().hex
+        review_binding["parent_run_id"] = run_id
+        current = {"binding": review_binding, "soft_max_bytes": soft_bytes, "max_items_per_shard": 1,
+                   "pending": [p["item_id"] for p in pending]}
+        current["shards"] = _write_shards(odir, pending, review_binding, soft_bytes, 1)
+        _atomic_write_json(manifest_path, current)
+        return {"status": "needs_action_review", "shards": current["shards"], "cached_batches": warm}
+    errors = []
+    if pending:
+        items, results, issues = _read_shards(current)
+        if set(items) != set(current["pending"]) or not set(items) <= by_id.keys():
+            raise ValueError("Action review inventory changed. Re-export L2.")
+        for row in pending:
+            uid = row["item_id"]
+            if items[uid] != row:
+                raise ValueError("Action review inputs differ from decision-time evidence.")
+            payload = results.get(uid)
+            problems = validate_review(payload, by_id[uid]) if payload is not None else [issues.get(uid, "missing receipt")]
+            if problems:
+                errors.append({"item_id": uid, "errors": problems})
+            else:
+                answers[uid] = payload
+                key = cache_key(uid)
+                cache.put(**key, payload=payload, meta={"verified": _digest([key, payload])})
+        if errors and not allow_partial:
+            return {"status": "needs_retry", "retry_stage": "action_review", "errors": errors,
+                    "retry_shards": _retry_failed(manifest_path, current, errors, items)}
+    affected = {item.session for e in errors for item in by_id[e["item_id"]]}
+    successful = [(v, row) for v, row in pairs if v.target_key not in affected]
+    revised, stats = apply_reviews(successful, [(by_id[k], answer) for k, answer in answers.items()])
+    stats.update(batches=len(batches), failed_sessions=len(affected), planned_points=planned_points(batches))
+    return revised, stats, errors
+
+
 @_serialized_stage
 def import_l2_and_export_l3(
     snapshot_dir: Path | str,
@@ -950,7 +1062,16 @@ def import_l2_and_export_l3(
         for record in l2_records:
             weight = manifest["session_weights"][":".join(record["session_key"])]
             record["session_inclusion_probability"] = 1.0 / weight
-        # Persist complete L2 inventory, including unselected L3 candidates.
+        pairs = [(views_by_key[":".join(rec["session_key"])], rec) for rec in l2_records]
+        reviewed = _gui_review_actions(pairs, odir, manifest, cache, max_items=max_items_per_shard,
+                                       soft_bytes=soft_max_bytes, allow_partial=allow_partial)
+        if isinstance(reviewed, dict):
+            return reviewed
+        pairs, review_stats, review_errors = reviewed
+        errors.extend(review_errors)
+        l2_records = [record for _, record in pairs]
+        # Persist only the reviewed inventory used to draw L3. The independent
+        # L2 cache still holds original proposals for verification and restart.
         _atomic_write_jsonl(odir / "l2_episodes.jsonl", l2_records)
 
         l3_manifest_path = odir / "l3_manifest.json"
@@ -962,11 +1083,14 @@ def import_l2_and_export_l3(
         if prior is not None:
             return prior
 
+        selected = [s for s in sessions if (s.get("client"), s.get("session_id")) in selected_keys]
+        leads = method_change_keys(selected) | d5_cue_keys(selected, raw_tel, repeated_inputs)
+        review_stats["design_coverage"] = design_coverage(pairs, leads)
+
         l3_items: list[dict[str, Any]] = []
         ep_meta: dict[str, Any] = {}
         cached_episodes = 0
 
-        pairs = [(views_by_key[":".join(rec["session_key"])], rec) for rec in l2_records]
         sample_options = {"salt": manifest["sample_salt"], "session_weights": manifest["session_weights"]}
         by_decision = manifest.get("max_decisions") is not None
         if by_decision:
@@ -1015,7 +1139,7 @@ def import_l2_and_export_l3(
         "scorable_uncached_episodes": len(ep_meta) - cached_episodes,
         "decision_work_items": len(l3_items),
         "sampling_meta": {**manifest["sampling_meta"], "episodes": plan.metadata,
-                          "weighted": bool(manifest["sampling_meta"].get("session_weighted") or plan.metadata["weighted"])},
+                          "action_review": review_stats, "weighted": bool(manifest["sampling_meta"].get("session_weighted") or plan.metadata["weighted"])},
         "episode_weights": plan.episode_weights,
         "ep_meta": ep_meta,
     }
@@ -1048,7 +1172,7 @@ def import_l3_and_score(
     binding = l3_manifest.get("binding", {})
     active_l2 = _read_json(odir / "l2_manifest.json")
     if (not binding or not _binding_matches(binding, "l3", l3_model, current_sha, binding["run_id"])
-            or active_l2.get("binding", {}).get("run_id") != l3_manifest["l2_run_id"]
+            or active_l2.get("binding") != _binding("l2", l2_model, current_sha, l3_manifest["l2_run_id"])
             or _digest(l2_records) != l3_manifest["l2_records_sha256"]
             or ("selection_sha256" in binding and (binding["selection_sha256"] != _l3_selection_sha(l3_manifest)
                 or l3_manifest["l2_sampling_sha256"] != _l2_sampling_sha(active_l2)))):

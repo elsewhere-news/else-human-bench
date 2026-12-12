@@ -85,7 +85,7 @@ class EpisodeSamplingTests(unittest.TestCase):
         self.assertEqual(sampled.metadata["strata"][0]["probability"], 0.5)
         self.assertEqual(sampled.metadata["eligible_episodes"], 2)
 
-    def test_decision_sampling_covers_twelve_question_leaves_within_caps(self):
+    def test_decision_sampling_covers_all_question_leaves_within_caps(self):
         pairs = arc_population([[event] for event in EVENT_TO_CHECKS for _ in range(80)]
                                + [list(EVENT_TO_CHECKS)] * 12)
         plan = plan_decision_sample(pairs, max_decisions=300)
@@ -153,7 +153,7 @@ class EpisodeSamplingTests(unittest.TestCase):
 
     def test_tiny_decision_budget_pools_leaves_with_positive_support(self):
         pairs = arc_population([[e] for e in EVENT_TO_CHECKS for _ in range(5)])
-        for cap in range(1, 12):
+        for cap in range(1, len(CHECKS)):
             plan = plan_decision_sample(pairs, max_decisions=cap)
             self.assertEqual(plan.metadata["question_allocation"], "pooled_proportional")
             self.assertEqual(len(plan.selected_ids), cap)
