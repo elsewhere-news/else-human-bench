@@ -214,6 +214,26 @@ class ReviewChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_reviews([fixture()], [(batch, answer())] * 2)
 
+    def test_serialized_masked_excerpt_cannot_swallow_the_next_person(self):
+        from dataclasses import replace
+        from pipeline.redaction import redact_text
+        original, = proposed_actions(*fixture())
+        truncated = "此前助手 --password=`[REDACTED:secret]\nextra"
+        a = replace(original, before=("此前真人 retained", truncated), current="One")
+        b = replace(original, before=("此前助手 `later`",), current="Two")
+        raw = json.dumps([a.wire(0), b.wire(1)], ensure_ascii=False)
+        self.assertNotEqual(redact_text(raw), raw)
+        prompt = review_prompt([a, b])
+        self.assertEqual(redact_text(prompt), prompt)
+        rows = json.loads(prompt)
+        self.assertEqual([(row["id"], row["now"]) for row in rows], [(0, "One"), (1, "Two")])
+        self.assertEqual(rows[1], b.wire(1))
+        self.assertEqual(rows[0]["before"][0], "此前真人 retained")
+        self.assertIn("PRIOR_EXCERPT_OMITTED", rows[0]["before"][1])
+        self.assertEqual(a.before[-1], truncated)
+        with self.assertRaisesRegex(ValueError, "preserve"):
+            review_prompt([replace(a, before=(), current=truncated), b])
+
     def test_wrong_quote_never_vetoes_or_moves_a_decision(self):
         view, row = fixture()
         view.turns[0].answer_parts = [{"quoted_text": "这是上游写的"}]

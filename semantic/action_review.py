@@ -279,7 +279,25 @@ def _pack(by_session, max_rows, max_chars):
 
 
 def review_prompt(batch):
-    return redact_text(json.dumps([item.wire(i) for i, item in enumerate(batch)], ensure_ascii=False))
+    # A clipped, already masked assignment can leave an open delimiter.
+    # JSON escapes a newline that previously terminated that assignment.
+    # Rechecking the serialized *array* alone could then swallow a later
+    # record, even returning valid JSON with the wrong human under an ID.
+    rows = [item.wire(i) for i, item in enumerate(batch)]
+    prompt = json.dumps(rows, ensure_ascii=False)
+    if redact_text(prompt) == prompt:
+        return prompt
+    for row in rows:
+        for index, context in enumerate(row["before"]):
+            encoded = json.dumps(context, ensure_ascii=False)
+            if redact_text(encoded) != encoded:
+                row["before"][index] = "[PRIOR_EXCERPT_OMITTED: 无法安全传递，前情未知]"
+    prompt = json.dumps(rows, ensure_ascii=False)
+    # The host rechecks the full request too. No fallback is allowed to
+    # remove anyone's current input, alter its ID or disable that check.
+    if redact_text(prompt) != prompt:
+        raise ValueError("Action review could not preserve the redacted decision packet")
+    return prompt
 
 
 def batch_identity(batch):
@@ -320,12 +338,15 @@ def validate_review(payload, batch):
             if not isinstance(entry, dict) or set(entry) != {"claim", "reason", "quote"}:
                 return ["Invalid proposed correction"]
             kind = entry["claim"]
-            if (kind not in batch[i].claims or kind in addressed or entry["reason"] not in REASONS
-                    or (entry["reason"] == "reuse" and kind[0] != "M")
-                    or (entry["reason"] == "retry" and kind[0] != "R")
-                    or (entry["reason"] == "request" and kind[0] == "R")
-                    or not isinstance(entry["quote"], str) or not entry["quote"].strip()):
-                return ["Only correct a specified claim once, citing the human input"]
+            if kind not in batch[i].claims or kind in addressed:
+                return [f"id={i}: only use the original codes {', '.join(batch[i].claims)}, each at most once."]
+            if not isinstance(entry["quote"], str) or not entry["quote"].strip():
+                return [f"id={i}, {kind}: cite the human input or omit the correction."]
+            reasons = [r for r in REASONS if (r != "reuse" or kind[0] == "M")
+                       and (r != "retry" or kind[0] == "R") and (r != "request" or kind[0] != "R")]
+            if entry["reason"] not in reasons:
+                return [f"id={i}, {kind}: reason must be one of {', '.join(reasons)}. "
+                        "If none is supported, omit this correction. Do not change any valid rows."]
             addressed.add(kind)
     evidence = payload.get("capacity_evidence", [])
     if not isinstance(evidence, list):
