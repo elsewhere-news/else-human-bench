@@ -6,7 +6,7 @@ import re
 
 STAGES = ("S0", "S1", "S2", "S3", "S4")
 
-EVENT_TYPES = (
+LEGACY_EVENT_TYPES = (
     "framing_request",
     "constrained_change",
     "unverified_claim_or_tradeoff",
@@ -18,6 +18,11 @@ EVENT_TYPES = (
     "method_reuse_opportunity",
     "cross_session_handoff",
 )
+NEW_EVENT_TYPES = ("verification_design", "delegation_scope", "review_capacity", "method_design")
+EVENT_TYPES = LEGACY_EVENT_TYPES + NEW_EVENT_TYPES
+# A mere mention in supporting context is insufficient for these decisions.
+# Existing and newly added routes to the same D4/D5 choices must agree.
+HUMAN_CHOICE_EVENTS = frozenset((*NEW_EVENT_TYPES, "decision_fork", "method_reuse_opportunity"))
 
 DIMENSIONS = {
     "D1": {
@@ -42,7 +47,7 @@ DIMENSIONS = {
         "name": "决策主权与有条件授权",
         "en_name": "Decision Sovereignty & Calibrated Delegation",
         "passive": False,
-        "checks": ("D4-C1",),
+        "checks": ("D4-C1", "D4-C2"),
     },
     "D5": {
         "name": "跨会话沉淀与复用",
@@ -59,18 +64,26 @@ CHECKS = {
     "D2-C1": {"dimension": "D2", "name": "用户提出批判追问时的质量", "event_type": "unverified_claim_or_tradeoff", "conditional": False},
     "D2-C2": {"dimension": "D2", "name": "故障现场与期望差清晰", "event_type": "external_fault_report", "conditional": False},
     "D2-C3": {"dimension": "D2", "name": "跑偏纠偏与消减不确定性", "event_type": "agent_drift_or_stall", "conditional": False},
-    "D3-C1": {"dimension": "D3", "name": "交付与放行核验", "event_type": "delivery_or_release_gate", "conditional": False},
+    "D3-C1": {"dimension": "D3", "name": "验证设计与交付核验", "event_type": "delivery_or_release_gate",
+              "also_triggered_by": ("verification_design",), "conditional": False},
     "D3-C2": {"dimension": "D3", "name": "用户提出修改反馈时的质量", "event_type": "revision_feedback", "conditional": False},
     "D3-C3": {"dimension": "D3", "name": "边界与连带影响把关", "event_type": "delivery_or_release_gate", "conditional": True},
-    "D4-C1": {"dimension": "D4", "name": "关键取舍与有条件放权", "event_type": "decision_fork", "conditional": False},
-    "D5-C1": {"dimension": "D5", "name": "方法沉淀、复用与迭代", "event_type": "method_reuse_opportunity", "conditional": False},
+    "D4-C1": {"dimension": "D4", "name": "关键取舍与决策主权", "event_type": "decision_fork", "conditional": False},
+    "D4-C2": {"dimension": "D4", "name": "授权范围与监督设计", "event_type": "delegation_scope",
+              "also_triggered_by": ("review_capacity",), "conditional": False},
+    "D5-C1": {"dimension": "D5", "name": "方法沉淀、复用与迭代", "event_type": "method_reuse_opportunity",
+              "also_triggered_by": ("method_design",), "conditional": False},
     "D5-C2": {"dimension": "D5", "name": "跨会话有效接续", "event_type": "cross_session_handoff", "conditional": False},
 }
 
 EVENT_TO_CHECKS: dict[str, tuple[str, ...]] = {}
 for _cid, _meta in CHECKS.items():
-    EVENT_TO_CHECKS.setdefault(_meta["event_type"], ())
-    EVENT_TO_CHECKS[_meta["event_type"]] = (*EVENT_TO_CHECKS[_meta["event_type"]], _cid)
+    for _event in (_meta["event_type"], *_meta.get("also_triggered_by", ())):
+        EVENT_TO_CHECKS[_event] = (*EVENT_TO_CHECKS.get(_event, ()), _cid)
+
+# Older anonymous packages have ten event counters and one combined D4 check.
+LEGACY_CHECKS = tuple(code for code in CHECKS if code != "D4-C2")
+DECISION_EVENTS = frozenset(("delivery_or_release_gate", *NEW_EVENT_TYPES))
 
 ACTOR_ATTRIBUTIONS = (
     "human_authored",
@@ -215,8 +228,8 @@ def normalize_target(value: str) -> str:
 
 
 def event_identity(event_type: str, target: str, turns: list[int]) -> tuple[str, str, int | None]:
-    """A separate release of the same object has its own decision boundary."""
-    cutoff = max(turns) if event_type == "delivery_or_release_gate" and turns else None
+    """A changed check, delegation or release must not overwrite an earlier decision."""
+    cutoff = max(turns) if event_type in DECISION_EVENTS and turns else None
     return event_type, normalize_target(target), cutoff
 
 
@@ -434,6 +447,15 @@ def validate_l3_output(
             errors.append(f"Check #{idx} cites turn outside episode context: {turns}.")
         elif candidate.get("event_turn_indices") and any(t > max(candidate["event_turn_indices"]) for t in turns):
             errors.append(f"Check #{idx} cites turns after the human decision.")
+        elif (candidate.get("event_type") in HUMAN_CHOICE_EVENTS and verdict in SCORED_VERDICTS
+              and candidate.get("event_turn_indices") and max(candidate["event_turn_indices"]) not in turns):
+            cutoff = max(candidate["event_turn_indices"])
+            errors.append(
+                f"Check #{idx} {cid} must cite the turn where the human made this decision. "
+                f"请重新核对第 {cutoff} 轮 HUMAN 的实际选择。该候选以第 {cutoff} 轮为截止轮，"
+                f"计分判定的 evidence_turns 必须包含 {cutoff}，可同时引用支持该选择的早轮。"
+                "只依据较早的讨论不够。应重新按原量尺判断，不能虚构依据或机械追加轮号。"
+            )
         elif (cid in {"D2-C2", "D3-C2"} and verdict in SCORED_VERDICTS and candidate.get("event_turn_indices")
               and not set(turns).intersection(candidate["event_turn_indices"])):
             errors.append(f"Check #{idx} {cid} must cite at least one of this candidate's report or feedback turns.")

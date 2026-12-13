@@ -7,8 +7,8 @@ import unittest
 from scripts.build_report import render_html
 from semantic.context_builder import SessionView
 from semantic.sampler import (
-    DEFAULT_MAX_DECISIONS, _decision_question_quotas, _systematic_indices,
-    plan_decision_sample, plan_episode_sample, plan_semantic_sample,
+    _decision_question_quotas, _systematic_indices,
+    plan_decision_sample, plan_decision_sample_v6, plan_episode_sample, plan_semantic_sample,
 )
 from semantic.scoring import aggregate_scores, render_profile_markdown
 from semantic.submission import audit_submission_privacy, build_anonymous_submission
@@ -38,8 +38,8 @@ def scored_rows(check_ids, verdict="STRONG"):
 
 class EpisodeSamplingTests(unittest.TestCase):
     def test_session_boundary_and_census(self):
-        population = [_make_session("test", str(i)) for i in range(141)]
-        for size, expected in [(139, 139), (140, 140), (141, 140)]:
+        population = [_make_session("test", str(i)) for i in range(261)]
+        for size, expected in [(139, 139), (140, 140), (141, 141), (259, 259), (260, 260), (261, 260)]:
             plan = plan_semantic_sample(population[:size])
             self.assertEqual(len(plan.selected_sessions), expected)
             self.assertNotIn("estimated_ci95_pp", plan.metadata)
@@ -64,11 +64,11 @@ class EpisodeSamplingTests(unittest.TestCase):
     def test_default_decision_cap_and_same_turn_candidates_are_atomic(self):
         pairs = arc_population([["framing_request"]] * 600)
         plan = plan_decision_sample(pairs)
-        self.assertEqual(len(plan.selected_ids), 555)
-        self.assertEqual(plan.metadata["limit"], DEFAULT_MAX_DECISIONS)
+        self.assertEqual(len(plan.selected_ids), 435)
+        self.assertEqual(plan.metadata["limit"], 435)
         self.assertEqual(plan.metadata["unit"], "decision_point")
-        self.assertEqual(plan.metadata["question_coverage"]["D1-C1"], {"eligible": 600, "selected": 555})
-        self.assertEqual(plan.metadata["question_coverage"]["D1-C2"], {"eligible": 600, "selected": 555})
+        self.assertEqual(plan.metadata["question_coverage"]["D1-C1"], {"eligible": 600, "selected": 435})
+        self.assertEqual(plan.metadata["question_coverage"]["D1-C2"], {"eligible": 600, "selected": 435})
 
     def test_two_cutoffs_in_one_arc_have_separate_weights_and_positive_support(self):
         pairs = arc_population([["framing_request", "revision_feedback"]])
@@ -81,15 +81,21 @@ class EpisodeSamplingTests(unittest.TestCase):
         self.assertEqual(set(all_points.episode_weights.values()), {2.5})
         sampled = plan_decision_sample(pairs, max_decisions=1, session_weights={view.target_key: 2.5})
         self.assertEqual(len(sampled.selected_ids), 1)
-        self.assertEqual(list(sampled.episode_weights.values()), [5.0])
-        self.assertEqual(sampled.metadata["strata"][0]["probability"], 0.5)
+        # D1 carries a regular and a conditional question, while D3 carries
+        # just one regular question. Their priorities are sqrt(3)/2 and 1.
+        probs = {row["cell"][0][0]: row["probability"] for row in sampled.metadata["strata"]}
+        self.assertAlmostEqual(probs["D1-C1"], 3**.5 / (3**.5 + 2))
+        self.assertAlmostEqual(probs["D3-C2"], 1 - probs["D1-C1"])
+        uid, = sampled.selected_ids
+        label = "D1-C1" if uid.endswith("/1") else "D3-C2"
+        self.assertAlmostEqual(sampled.episode_weights[uid], 2.5 / probs[label])
         self.assertEqual(sampled.metadata["eligible_episodes"], 2)
 
-    def test_decision_sampling_covers_twelve_question_leaves_within_caps(self):
+    def test_v6_decision_sampling_covers_all_question_leaves_within_caps(self):
         pairs = arc_population([[event] for event in EVENT_TO_CHECKS for _ in range(80)]
                                + [list(EVENT_TO_CHECKS)] * 12)
-        plan = plan_decision_sample(pairs, max_decisions=300)
-        repeat = plan_decision_sample(reversed(pairs), max_decisions=300)
+        plan = plan_decision_sample_v6(pairs, max_decisions=300)
+        repeat = plan_decision_sample_v6(reversed(pairs), max_decisions=300)
         self.assertEqual(plan.selected_ids, repeat.selected_ids)
         self.assertEqual(plan.episode_weights, repeat.episode_weights)
         self.assertEqual(len(plan.selected_ids), 300)
@@ -99,11 +105,11 @@ class EpisodeSamplingTests(unittest.TestCase):
             self.assertEqual(cell["probability"], cell["selected"] / cell["population"])
         self.assertAlmostEqual(sum(plan.episode_weights.values()), len(pairs))
 
-    def test_question_seats_balance_available_types_and_redistribute_unused_seats(self):
+    def test_v6_question_seats_balance_available_types_and_redistribute_unused_seats(self):
         pairs = arc_population([["method_reuse_opportunity"]] * 90 + [["cross_session_handoff"]] * 10)
         for cap, counts in ((10, (5, 5)), (15, (8, 7)), (20, (10, 10)), (22, (12, 10))):
             with self.subTest(cap=cap):
-                plan = plan_decision_sample(pairs, max_decisions=cap)
+                plan = plan_decision_sample_v6(pairs, max_decisions=cap)
                 self.assertEqual(plan.metadata["question_allocation"], "equal_with_capacity")
                 self.assertEqual(plan.metadata["within_cell_sampling"], "systematic_session_blocks")
                 self.assertEqual(tuple(row["selected"] for row in plan.metadata["strata"]), counts)
@@ -128,7 +134,7 @@ class EpisodeSamplingTests(unittest.TestCase):
                     counts.update(indices)
                 self.assertEqual(counts, Counter(dict.fromkeys(range(n), q)))
 
-    def test_equal_session_blocks_spread_and_keep_joint_probabilities(self):
+    def test_v6_equal_session_blocks_spread_and_keep_joint_probabilities(self):
         pairs = arc_population([["decision_fork"]] * 8)
         for view, record in pairs:
             ep, = record["episodes"]
@@ -138,8 +144,8 @@ class EpisodeSamplingTests(unittest.TestCase):
         weights = {view.target_key: 2 + i for i, (view, _) in enumerate(pairs)}
         rosters = set()
         for salt in ("a", "b", "c", "d"):
-            plan = plan_decision_sample(pairs, max_decisions=8, salt=salt, session_weights=weights)
-            rerun = plan_decision_sample(reversed(pairs), max_decisions=8, salt=salt, session_weights=weights)
+            plan = plan_decision_sample_v6(pairs, max_decisions=8, salt=salt, session_weights=weights)
+            rerun = plan_decision_sample_v6(reversed(pairs), max_decisions=8, salt=salt, session_weights=weights)
             self.assertEqual(plan, rerun)
             self.assertEqual(len(plan.selected_ids), 8)
             self.assertEqual(len(plan.selected_points), 8)
@@ -151,10 +157,10 @@ class EpisodeSamplingTests(unittest.TestCase):
             rosters.add(frozenset(plan.selected_ids))
         self.assertGreater(len(rosters), 1)
 
-    def test_tiny_decision_budget_pools_leaves_with_positive_support(self):
+    def test_v6_tiny_decision_budget_pools_leaves_with_positive_support(self):
         pairs = arc_population([[e] for e in EVENT_TO_CHECKS for _ in range(5)])
-        for cap in range(1, 12):
-            plan = plan_decision_sample(pairs, max_decisions=cap)
+        for cap in range(1, len(CHECKS)):
+            plan = plan_decision_sample_v6(pairs, max_decisions=cap)
             self.assertEqual(plan.metadata["question_allocation"], "pooled_proportional")
             self.assertEqual(len(plan.selected_ids), cap)
             self.assertAlmostEqual(sum(plan.episode_weights.values()), len(pairs))

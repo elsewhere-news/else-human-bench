@@ -156,6 +156,21 @@ class MeasurementReview(unittest.TestCase):
             data = _compute_breakdowns(directory, None)
             self.assertEqual(sum(data["cond_deleg"].values()), 0)
 
+    def test_delegation_breakdown_follows_the_reported_question_inventory(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            key = ["fiction", "one"]
+            checks = [dict(check_id=f"D4-C{i}", actor_attribution="human_conditional_delegation",
+                           verdict=verdict) for i, verdict in ((1, "FAIL"), (2, "STRONG"))]
+            (directory / "l2_episodes.jsonl").write_text(json.dumps({"session_key": key}))
+            (directory / "l3_judgements.jsonl").write_text(json.dumps(
+                {"session_key": key, "episodes": [{"checks": checks}]}))
+            for inventory, tier in (({"D4-C1": {}}, "FAIL"), ({"D4-C1": {}, "D4-C2": {}}, "STRONG")):
+                (directory / "score_report.json").write_text(json.dumps({"checks": inventory}))
+                stats = _compute_breakdowns(directory, None)["cond_deleg"]
+                self.assertEqual(sum(stats.values()), 1)
+                self.assertEqual(stats[tier], 1)
+
 
 class RuntimeRegressionTests(unittest.TestCase):
     args = dict(system_prompt="", user_prompt="fiction", schema={}, schema_name="test", max_retries=1)

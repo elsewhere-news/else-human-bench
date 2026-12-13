@@ -394,12 +394,12 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(report["composite"]["graduation_status"], "execution_degraded_unscored")
             self.assertIsNone(report["composite"]["final_score_pct"])
             self.assertFalse(report["sampling"]["filtered_run"])
-            self.assertEqual(report["sampling"]["sampling_design_version"], 5)
+            self.assertEqual(report["sampling"]["sampling_design_version"], 7)
             self.assertEqual(report["sampling"]["episodes"]["unit"], "decision_point")
             self.assertEqual(report["sampling"]["episodes"]["max_decisions"], 555)
             package = json.loads((out / "anonymous_submission.json").read_text())
             exported_coverage = package["capability_profile"]["coverage"]
-            self.assertEqual(package["submission_meta"]["bench_versions"]["sampling_design_version"], 5)
+            self.assertEqual(package["submission_meta"]["bench_versions"]["sampling_design_version"], 7)
             self.assertNotIn("sampling_design_version", exported_coverage["sampling"])
             self.assertEqual(exported_coverage["execution"], coverage)
             self.assertEqual(exported_coverage["execution_status"], "partial")
@@ -565,7 +565,9 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(first["sampling_meta"]["episodes"]["eligible_episodes"], 2)
             self.assertEqual(first["sampling_meta"]["episodes"]["selected_episodes"], 1)
             unit_id, = repeated["episode_weights"]
-            self.assertEqual(repeated["episode_weights"][unit_id], 2.0)
+            p_framing = 3**.5 / (3**.5 + 2)
+            expected = p_framing if unit_id.endswith("/1") else 1 - p_framing
+            self.assertAlmostEqual(repeated["episode_weights"][unit_id], 1 / expected)
             sh, = repeated["shards"]
             point, = json.loads(Path(sh["input_path"]).read_text())["items"]
             self.assertEqual(point["item_id"], unit_id)
@@ -582,8 +584,8 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(result["status"], "completed")
             record, = json.loads((out / "l3_judgements.jsonl").read_text())["episodes"]
             self.assertEqual(record["ep_uid"], unit_id)
-            self.assertEqual(record["inclusion_weight"], 2.0)
-            self.assertEqual(record["conditional_inclusion_probability"], 0.5)
+            self.assertAlmostEqual(record["inclusion_weight"], 1 / expected)
+            self.assertAlmostEqual(record["conditional_inclusion_probability"], expected)
 
     def test_gui_partial_decision_preserves_other_point_in_same_arc(self):
         with tempfile.TemporaryDirectory() as tmp:

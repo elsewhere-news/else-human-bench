@@ -12,7 +12,7 @@ from semantic.sampler import (
     depth_bucket_for_session,
     is_scorable_session,
     month_bucket_for_session,
-    plan_semantic_sample,
+    plan_semantic_sample, plan_semantic_sample_v6,
 )
 from semantic.scoring import aggregate_scores, render_profile_markdown
 from semantic.submission import audit_submission_privacy, build_anonymous_submission
@@ -100,8 +100,8 @@ def _make_l2_l3_pair(client: str, sid: str, verdict: str) -> tuple[dict, dict]:
 
 
 class TestSamplerAndWeighting(unittest.TestCase):
-    def test_default_cap_is_140_and_small_user_runs_full(self) -> None:
-        self.assertEqual(DEFAULT_MAX_SESSIONS, 140)
+    def test_default_cap_is_260_and_small_user_runs_full(self) -> None:
+        self.assertEqual(DEFAULT_MAX_SESSIONS, 260)
         sessions = [_make_session("codex", f"s{i:03d}", turns=(i % 25) + 1) for i in range(80)]
         plan = plan_semantic_sample(sessions)
         self.assertEqual(len(plan.selected_sessions), len(sessions))
@@ -131,7 +131,7 @@ class TestSamplerAndWeighting(unittest.TestCase):
         self.assertGreater(stats["gap_ratio"], 0.30)
         self.assertEqual(stats["gap_ratio"], 3001 / 10003)
 
-    def test_month_proportional_depth_weighted_sampling_is_deterministic(self) -> None:
+    def test_v6_month_proportional_depth_weighted_sampling_is_deterministic(self) -> None:
         sessions = []
         clients = ["codex", "claude_code", "claude_chat"]
         months = ["2026-03", "2026-06", "2026-09", "2026-11"]
@@ -144,8 +144,8 @@ class TestSamplerAndWeighting(unittest.TestCase):
                         sessions.append(_make_session(c, f"s{idx:04d}", turns=d, month=m))
                         idx += 1
 
-        plan_a = plan_semantic_sample(sessions, max_sessions=100)
-        plan_b = plan_semantic_sample(list(reversed(sessions)), max_sessions=100)
+        plan_a = plan_semantic_sample_v6(sessions, max_sessions=100)
+        plan_b = plan_semantic_sample_v6(list(reversed(sessions)), max_sessions=100)
 
         self.assertEqual(len(plan_a.selected_sessions), 100)
         self.assertEqual(plan_a.metadata["policy"], "stratified_sessions")
@@ -170,16 +170,16 @@ class TestSamplerAndWeighting(unittest.TestCase):
 
         # Adding 30 new sessions in a new month should preserve high overlap of earlier selected sessions.
         sessions_next = sessions + [_make_session("codex", f"new{i:03d}", turns=12, month="2026-12") for i in range(30)]
-        plan_next = plan_semantic_sample(sessions_next, max_sessions=100)
+        plan_next = plan_semantic_sample_v6(sessions_next, max_sessions=100)
         self.assertGreaterEqual(len(plan_a.session_weights.keys() & plan_next.session_weights.keys()), 87)
 
         # force_full overrides cap completely.
-        plan_full = plan_semantic_sample(sessions, force_full=True)
+        plan_full = plan_semantic_sample_v6(sessions, force_full=True)
         self.assertEqual(len(plan_full.selected_sessions), len(sessions))
         self.assertEqual(plan_full.session_weights, {f"{s['client']}:{s['session_id']}": 1.0 for s in sessions})
         self.assertEqual(plan_full.metadata["policy"], "full_scorable")
 
-    def test_weighted_depth_reproduces_the_validated_100_session_allocation(self) -> None:
+    def test_v6_weighted_depth_reproduces_the_validated_100_session_allocation(self) -> None:
         # Aggregate replay strata with synthetic turns. No original conversations are needed.
         bins = ("1-2", "3-6", "7-20", "21+")
         counts_and_quotas = (
@@ -207,7 +207,7 @@ class TestSamplerAndWeighting(unittest.TestCase):
                 population = sum(counts[bins.index(depth)] for depth in depths)
                 expected[(month, *depths)] = (population, quota)
 
-        plan = plan_semantic_sample(sessions, max_sessions=100)
+        plan = plan_semantic_sample_v6(sessions, max_sessions=100)
         self.assertEqual(len(plan.selected_sessions), 100)
         self.assertEqual(
             {tuple(row["cell"]): (row["population"], row["selected"]) for row in plan.metadata["strata"]},
@@ -220,7 +220,7 @@ class TestSamplerAndWeighting(unittest.TestCase):
                                      if month == m and depth in depths)
             self.assertEqual(plan.session_weights[f"codex:{session['session_id']}"], population / quota)
 
-    def test_tiny_cap_pools_strata_without_losing_positive_support(self) -> None:
+    def test_tiny_cap_rounds_strata_without_losing_positive_support(self) -> None:
         sessions = [
             _make_session("codex", f"{month}-{turns}", month=f"2026-{month:02d}", turns=turns)
             for month in range(1, 5) for turns in (1, 4, 12, 28)
@@ -233,9 +233,9 @@ class TestSamplerAndWeighting(unittest.TestCase):
         self.assertEqual(sum(row["population"] for row in strata), len(sessions))
         self.assertEqual(sum(row["selected"] for row in strata), 2)
         self.assertTrue(all(0 < row["probability"] <= 1 for row in strata))
-        self.assertEqual(sum(plan.session_weights.values()), len(sessions))
+        self.assertAlmostEqual(sum(c["population"]*c["probability"] for c in strata), 2)
 
-    def test_oversampled_deep_sessions_keep_inverse_probability_weights(self) -> None:
+    def test_v6_oversampled_deep_sessions_keep_inverse_probability_weights(self) -> None:
         # 85% shallow 1-turn sessions (850) + 15% deep 15-turn sessions (150) = 1,000 sessions.
         # Depth weighting assigns 74 of 200 seats to the 7–20 turn stratum.
         sessions = []
@@ -244,7 +244,7 @@ class TestSamplerAndWeighting(unittest.TestCase):
         for i in range(150):
             sessions.append(_make_session("codex", f"dp{i:04d}", turns=15, month="2026-08"))
 
-        plan = plan_semantic_sample(sessions, max_sessions=200)
+        plan = plan_semantic_sample_v6(sessions, max_sessions=200)
         self.assertTrue(plan.metadata["weighted"])
         self.assertEqual(plan.metadata["policy"], "stratified_sessions")
 

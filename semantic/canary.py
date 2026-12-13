@@ -2,7 +2,7 @@
 
 Decouples L2 and L3 validation:
 - `probe_l2_candidate`: runs 20 fictional multi-domain synthetic cases (10 hard guards + 10
-  gray-zone boundary calibration cases, covering all 5 dimensions, 12 checks, 10 L2 events,
+  gray-zone boundary calibration cases, covering all 5 dimensions, 13 checks, 14 L2 events,
   S0 & metadata_only) through real L2 segmentation/event extraction concurrently and checks
   schema validity, stage accuracy, key-event recall (>=90%), and zero auto-rule false triggers.
 - `probe_l3_candidate`: feeds deterministic gold L2 episodes for the same 20 synthetic cases
@@ -98,6 +98,13 @@ def _eval_one_l2(case: dict[str, Any], backend: LLMBackend, max_retries: int) ->
     req_events = list(exp.get("required_events") or [])
     forb_events = set(exp.get("forbidden_events") or [])
     hits = sum(1 for et in req_events if et in all_events)
+    # A correct type on the wrong human turn can expose later evidence. Keep
+    # this check separate from type recall, including when an event is missing.
+    expected = {(ev["event_type"], max(ev["turn_indices"]))
+                for arc in case.get("gold_l2_episodes", ()) for ev in arc.get("events", ())
+                if ev["event_type"] in req_events}
+    observed = {(ev["event_type"], max(ev["turn_indices"]))
+                for arc in episodes for ev in arc.get("events", ())}
     forbidden_hits = sorted({et for et in all_events if et in forb_events})
 
     return {
@@ -111,6 +118,9 @@ def _eval_one_l2(case: dict[str, Any], backend: LLMBackend, max_retries: int) ->
         "required_events": req_events,
         "event_hits": hits,
         "event_total": len(req_events),
+        "cutoff_hits": len(expected & observed),
+        "cutoff_total": len(expected),
+        "missed_cutoffs": [list(key) for key in sorted(expected - observed)],
         "forbidden_hits": forbidden_hits,
         "resolved_model": l2.get("judge_model"),
     }
@@ -174,6 +184,9 @@ def probe_l2_candidate(
     ev_hits = sum(r["event_hits"] for r in case_rows)
     ev_tot = sum(r["event_total"] for r in case_rows)
     ev_recall = (ev_hits / ev_tot) if ev_tot else 1.0
+    cutoff_hits = sum(r.get("cutoff_hits", 0) for r in case_rows)
+    cutoff_total = sum(r.get("cutoff_total", r["event_total"]) for r in case_rows)
+    cutoff_recall = cutoff_hits / cutoff_total if cutoff_total else 1.0
     forbidden_failures = [
         f"{r['case_id']}:{et}" for r in case_rows for et in (r.get("forbidden_hits") or [])
     ]
@@ -182,7 +195,8 @@ def probe_l2_candidate(
     min_ev = float(thresholds.get("l2_min_event_recall", 0.90))
     min_stage = float(thresholds.get("l2_min_stage_accuracy", 0.85))
     hard_guards_passed = (valid_count == total and total > 0 and not forbidden_failures)
-    passed = hard_guards_passed and ev_recall >= min_ev and stage_acc >= min_stage
+    passed = (hard_guards_passed and ev_recall >= min_ev and stage_acc >= min_stage
+              and cutoff_recall >= float(thresholds.get("l2_min_cutoff_recall", 0)))
     resolved_model = next((r["resolved_model"] for r in case_rows if r.get("resolved_model")), backend.model_id)
     wall_ms = int((time.monotonic() - t0) * 1000)
 
@@ -201,6 +215,9 @@ def probe_l2_candidate(
         "event_recall": round(ev_recall, 4),
         "event_hits": ev_hits,
         "event_total": ev_tot,
+        "cutoff_hits": cutoff_hits,
+        "cutoff_total": cutoff_total,
+        "cutoff_recall": round(cutoff_recall, 4),
         "forbidden_failures": forbidden_failures,
         "auth_error": any(r.get("auth_error") for r in case_rows),
         "model_unavailable": any(r.get("model_unavailable") for r in case_rows),

@@ -31,7 +31,10 @@ from pipeline.redaction import redact_data, redact_text
 
 from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION, SCORING_VERSION
 from .context_builder import load_snapshot_sessions
-from .schemas import ACTOR_ATTRIBUTIONS, CHECKS, DIMENSIONS, EVENT_TYPES, EXCLUDED_ATTRIBUTIONS, STAGES, VERDICT_POINTS, normalize_target
+from .schemas import (
+    ACTOR_ATTRIBUTIONS, CHECKS, DIMENSIONS, EVENT_TYPES, EXCLUDED_ATTRIBUTIONS, LEGACY_CHECKS,
+    NEW_EVENT_TYPES, STAGES, VERDICT_POINTS, normalize_target,
+)
 from .scoring import (
     CAPTURE_DEGRADED_GAP_RATIO, aggregate_scores, coverage_credit_description,
     dimension_credit_description, dimension_status_description,
@@ -893,7 +896,7 @@ def build_anonymous_submission(
         dimensions_clean[d] = entry
 
     checks_clean: dict[str, Any] = {}
-    for cid in CHECKS:
+    for cid in CHECKS if score_report.get("l3_rubric_version") == "3.2" else LEGACY_CHECKS:
         ci = score_report["checks"][cid]
         checks_clean[cid] = {
             "dimension": ci["dimension"],
@@ -1082,15 +1085,17 @@ def _research_coverage(report: dict) -> dict:
     coverage = report["coverage"]
     sampling = report.get("sampling") or {}
     episodes = sampling.get("episodes") or {}
+    balanced = sampling.get("sampling_design_version") == 7
     l3_sampling = _pick(episodes, "total_episodes", "eligible_episodes", "selected_episodes", "completed_episodes")
     if "unit" in episodes:
         l3_sampling["unit"] = episodes["unit"]
+        native_limit = "max_decisions" if episodes["unit"] == "decision_point" else "max_episodes"
         if "limit" in episodes:
+            if balanced and native_limit in episodes and episodes["limit"] != episodes[native_limit]:
+                raise ValueError("Inconsistent values at coverage.sampling.episodes.limit")
             l3_sampling["limit"] = episodes["limit"]
-        else:
-            native_limit = "max_decisions" if episodes["unit"] == "decision_point" else "max_episodes"
-            if native_limit in episodes:
-                l3_sampling["limit"] = episodes[native_limit]
+        elif native_limit in episodes:
+            l3_sampling["limit"] = episodes[native_limit]
     execution = coverage.get("execution") or {}
     full_gap = sampling.get("full_snapshot_gap_stats")
     sampling_policy = sampling.get("policy")
@@ -1112,6 +1117,7 @@ def _research_coverage(report: dict) -> dict:
         "sampling": {
             "policy": sampling_policy if sampling_policy in ("full_scorable", "stratified", "stratified_sessions") else None,
             **_pick(sampling, "total_snapshot_sessions", "total_scorable_sessions", "sampled_sessions"),
+            **({"max_sessions": sampling["max_sessions"]} if balanced and "max_sessions" in sampling else {}),
             "completed_sessions": coverage.get("sessions_evaluated"),
             "weighted": bool(report["composite"].get("horvitz_thompson_weighted")),
             "filtered_run": bool(sampling.get("filtered_run")),
@@ -1176,7 +1182,13 @@ def build_research_submission(
     composite = score_report["composite"]
     weighted = bool(composite.get("horvitz_thompson_weighted"))
     checks = {}
-    for check_id in CHECKS:
+    split = score_report.get("l3_rubric_version") == "3.2"
+    if not split and any((score_report["checks"].get("D4-C2") or {}).get(k)
+                         for k in ("n", "strong", "basic", "fail", "excluded_model_only", "not_triggered_count")):
+        raise ValueError("Cannot export supervision decisions under an earlier rubric")
+    for check_id in CHECKS if split else LEGACY_CHECKS:
+        if check_id not in score_report["checks"]:
+            raise ValueError(f"Missing required check at checks.{check_id}")
         check = score_report["checks"][check_id]
         counts = _pick(check, "strong", "basic", "fail", "excluded_model_only", "not_triggered_count")
         masses = {
@@ -1195,6 +1207,11 @@ def build_research_submission(
         bench_versions["sampling_design_version"] = sampling_design_version
 
     behavior = _compute_attribution_and_event_counts(l2_sessions, l3_sessions)
+    if not split:
+        for name in ("event_type_counts", "event_arc_counts", "weighted_event_type_counts", "weighted_event_arc_counts"):
+            for event in NEW_EVENT_TYPES:
+                if behavior[name].pop(event):
+                    raise ValueError("Cannot export new events under an earlier rubric")
     payload = {
         "submission_meta": {
             "schema_version": SUBMISSION_SCHEMA_VERSION,
@@ -1345,7 +1362,7 @@ def render_submission_preview(payload: dict[str, Any], file_path: Path | str | N
     dim_str = " / ".join(dimension_lines)
     lines = [
         f"匿名统计包已生成并通过本地隐私自检（约 `{size_kb} KB`，0 条隐私违规）：",
-        f"- **将包含**：五维与 12 题聚合计数（综合 `{total_label}`，{dim_str}，有效题 `N={n}`）、{summaries}、M1–M5 汇总数字（{cov['sessions_evaluated']} 场 / 活跃 {m1.get('active_days', '—')} 天）、以及裁判校准信息（`{jc.get('l3_model')}` / `{jc.get('execution_mode')}`）。",
+        f"- **将包含**：五维与 {len(cap['checks'])} 题聚合计数（综合 `{total_label}`，{dim_str}，有效题 `N={n}`）、{summaries}、M1–M5 汇总数字（{cov['sessions_evaluated']} 场 / 活跃 {m1.get('active_days', '—')} 天）、以及裁判校准信息（`{jc.get('l3_model')}` / `{jc.get('execution_mode')}`）。",
         "- **绝不包含**：任何对话原文、摘录、判分理由、本地路径、项目名、会话 ID、邮箱或问卷自填信息。",
     ]
     if is_research and comp.get("final_score_pct") is not None:

@@ -10,6 +10,19 @@ from pipeline.redaction import redact_data
 from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION, SCORING_VERSION
 from .schemas import CHECKS, DIMENSIONS, EXCLUDED_ATTRIBUTIONS, VERDICT_POINTS, normalize_target
 
+# These are local, descriptive views of existing judgements, never extra scores.
+# Only one check per event feeds the breakdown, even at a D3 release gate.
+ACTION_LABELS = {
+    "verification_design": ("D3-C1", "事前设计检查"),
+    "delivery_or_release_gate": ("D3-C1", "交付核验与放行"),
+    "decision_fork": ("D4-C1", "关键取舍"),
+    "delegation_scope": ("D4-C2", "授权与介入安排"),
+    "review_capacity": ("D4-C2", "审阅负荷与工作量安排"),
+    "method_design": ("D5-C1", "设计、调整或停用方法"),
+    "method_reuse_opportunity": ("D5-C1", "主动采用或复用方法"),
+    "cross_session_handoff": ("D5-C2", "跨会话接续"),
+}
+
 DIM_MIN_NEFF = 8.0  # Standalone display and graduation, independent of credit.
 DIM_FULL_CREDIT_NEFF = 5.0
 CHECK_CAP_NEFF = 8.0
@@ -173,11 +186,20 @@ def aggregate_scores(
     claude_blind_openings = 0
     project_blind_excluded = {"D1-C1": 0, "D1-C3": 0}
     total_sessions = len(l2_sessions)
+    capacity_sources = {}
+    direction_cutoffs = {}
 
     for s in l2_sessions:
         episodes = s.get("episodes") or []
         input_limit_sessions += any(ep.get("evidence_status") == "unscorable_input_limit" for ep in episodes)
         for ep in episodes:
+            for c in ep.get("candidate_checks") or ():
+                if c.get("candidate_id") and c.get("check_id") in ("D4-C1", "D4-C2") and c.get("event_turn_indices"):
+                    direction_cutoffs[c["candidate_id"]] = (ep["ep_uid"], max(c["event_turn_indices"]))
+                    source = (c.get("capacity_source_turns") or
+                              s.get("review_capacity_sources", {}).get(c["candidate_id"]))
+                    if source:
+                        capacity_sources[c["candidate_id"]] = set(source)
             claude_blind_openings += ep.get("claude_blind_opening_count", 0)
             for cid in project_blind_excluded:
                 project_blind_excluded[cid] += ep.get("project_blind_excluded_candidates", {}).get(cid, 0)
@@ -204,6 +226,10 @@ def aggregate_scores(
         for cid in CHECKS
     }
     session_masses = defaultdict(lambda: defaultdict(float))
+    action_counts = {key: dict.fromkeys(("strong", "basic", "fail"), 0) for key in ACTION_LABELS}
+    action_sessions = defaultdict(set)
+    paired_review = 0
+    d4_points = defaultdict(set)
     use_weights = False
     failures_by_check: dict[str, list[dict]] = defaultdict(list)
     examples_by_tier: dict[str, list[dict]] = {"STRONG": [], "BASIC": [], "FAIL": []}
@@ -253,6 +279,16 @@ def aggregate_scores(
 
             for (cid, _t), chk in seen_ep.items():
                 v = chk["verdict"]
+                action = chk.get("event_type")
+                if action in ACTION_LABELS and ACTION_LABELS[action][0] == cid:
+                    action_counts[action][v.lower()] += 1
+                    action_sessions[action].add(skey_str)
+                    ident = chk.get("candidate_id")
+                    if ident in direction_cutoffs:
+                        d4_points[direction_cutoffs[ident]].add(cid)
+                    if (action == "review_capacity" and ident in capacity_sources
+                            and capacity_sources[ident].issubset(chk.get("evidence_turns") or [])):
+                        paired_review += 1
                 session_masses[cid][skey_str] += sw
                 check_weights[cid][v].append(sw)
                 check_counts[cid][v.lower()] += 1
@@ -410,6 +446,7 @@ def aggregate_scores(
         else f"L2={resolved_l2} / L3={resolved_l3}"
     )
 
+    sampled_actions = ((sampling_meta or {}).get("episodes") or {}).get("event_coverage") or {}
     out = {
         "scoring_version": SCORING_VERSION,
         "l2_spec_version": L2_SPEC_VERSION,
@@ -419,6 +456,19 @@ def aggregate_scores(
         "l2_model": resolved_l2,
         "l3_model": resolved_l3,
         "verdict_scale": {"STRONG": 1.0, "BASIC": 0.5, "FAIL": 0.0},
+        "action_evidence": {
+            key: {"check_id": cid, "name": name, "n": sum(action_counts[key].values()),
+                  "sessions": len(action_sessions[key]), **action_counts[key],
+                  "eligible": sampled_actions.get(key, {}).get("eligible"),
+                  "selected": sampled_actions.get(key, {}).get("selected")}
+            for key, (cid, name) in ACTION_LABELS.items()
+        },
+        "supervision_evidence": {
+            "direction_only_points": sum(ids == {"D4-C1"} for ids in d4_points.values()),
+            "supervision_only_points": sum(ids == {"D4-C2"} for ids in d4_points.values()),
+            "both_points": sum(len(ids) == 2 for ids in d4_points.values()),
+            "paired_review_choices": paired_review,
+        },
         "coverage": {
             "sessions_evaluated": total_sessions,
             "total_turns": total_turns,
@@ -473,6 +523,56 @@ def aggregate_scores(
     return out
 
 
+def action_notes(report):
+    """Interpret incomplete evidence without grading an absence of interventions."""
+    actions = report.get("action_evidence")
+    if not actions or "D4-C2" not in report.get("checks", {}):
+        return []
+    notes = []
+    review = (report.get("sampling") or {}).get("action_review") or {}
+    if review.get("reviewed_points"):
+        count = sum(review.get("removed_events", {}).values())
+        notes.append(f"抽题前复核了 {review['reviewed_points']} 个决策点，排除 {count} 个候选动作。"
+                     "复核只判断动作归类，仍可能误删或漏检。")
+        if review.get("joint_points"):
+            notes.append(f"有 {review['joint_points']} 个时点同时提出两道 D4 题，"
+                         f"在普通复核之外又排除了 {review['joint_resolved']} 处重复。")
+        if review.get("reclassified_reuse"):
+            notes.append(f"其中另有 {review['reclassified_reuse']} 项从方法设计改列为主动采用，仍按 D5-C1 评判。")
+    if review.get("failed_sessions"):
+        notes.append(f"有 {review['failed_sessions']} 场会话未能完成动作复核，已计入切分执行缺口。")
+    audit = report.get("supervision_evidence") or {}
+    if sum(audit.get(key, 0) for key in ("direction_only_points", "supervision_only_points", "both_points")):
+        notes.append(f"D4 中仅有取舍的决策点 {audit['direction_only_points']} 个，仅有授权安排的 "
+                     f"{audit['supervision_only_points']} 个，两者都有的 {audit['both_points']} 个。")
+    masses = [min(CHECK_CAP_NEFF, report["checks"][cid].get("effective_n") or 0)
+              for cid in ("D4-C1", "D4-C2")]
+    if all(masses):
+        share = masses[0] / sum(masses)
+        notes.append(f"D4 的观测分中，方向取舍占 {share:.1%}，授权与监督占 {1-share:.1%}。"
+                     "两题按各自的有效样本量加权，每题最多按 8 计权。")
+    tagged = actions["review_capacity"]["n"]
+    if tagged:
+        notes.append(f"判为审阅负荷相关的 {tagged} 次安排中，有 {audit.get('paired_review_choices', 0)} 次能在所引的"
+                     "真人发言中分别定位限制和应对原话。原话定位仅供复核，不另加分。")
+    else:
+        notes.append("本次没有可计分的审阅负荷记录。不能从并行数推断审阅能力。")
+    if not actions["delegation_scope"]["n"] and not actions["review_capacity"]["n"]:
+        if actions["decision_fork"]["n"]:
+            notes.append("本次 D4 只覆盖方向取舍，尚未测到授权与监督。")
+    elif not actions["decision_fork"]["n"]:
+        notes.append("本次 D4 只覆盖授权与监督，尚未测到方向取舍。")
+    design = review.get("design_coverage") or {}
+    if design.get("candidate_sessions"):
+        notes.append(f"抽题前有 {design['candidate_sessions']} 场检出方法设计候选，其中 {design['without_lead']} 场"
+                     "未发现方法材料写入、复用或交接线索。口头制定的规则也可进入抽样。")
+    if actions["method_reuse_opportunity"]["n"] and not actions["method_design"]["n"]:
+        notes.append("只观察到采用或复用方法，不能由此推断谁设计了方法。")
+    elif actions["method_design"]["n"]:
+        notes.append("设计与主动采用同属 D5-C1。只计可归给人的选择，主动采用的次数仍会影响样本量和平均分。")
+    return notes
+
+
 def graduation_description(comp):
     status = comp.get("graduation_status")
     if status == "capture_degraded_unscored":
@@ -514,6 +614,13 @@ def sampling_description(report):
         selected = sum(cell["d5_cue_selected"] for cell in strata)
         lines.append(f"可读会话中 {possible} 场有复用或交接线索，抽中 {selected} 场。"
                      "线索只辅助查找，实际判题以人的选择为准。")
+    materials = sampling.get("method_material")
+    if materials and materials.get("write_sessions"):
+        lines.append(f"可读范围内 {materials['write_sessions']} 场涉及规则、模板或方法文件写入，"
+                     f"抽中 {materials['selected_write_sessions']} 场。写入本身不证明是谁设计了方法。")
+        if materials.get("later_read_sessions") is not None:
+            lines.append(f"其中至少 {materials['later_read_sessions']} 场的材料在另一场有后续读取或调用记录。"
+                         "同名材料可能已改版。")
     dims = episodes.get("dimension_coverage", {})
     if dims:
         lines.append(f"各维抽中/可评{unit}：" + "、".join(
@@ -566,6 +673,8 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
                      "仅统计 L2 实际提出且被过滤的机会。")
     if sampling_line:
         lines.append(sampling_line)
+    if (report.get("sampling") or {}).get("filtered_run"):
+        lines.append("本次限定了评测范围。分数和覆盖只代表所选记录，达到展示门槛也不表示它们能代表全部历史。")
     lines.extend([
         "",
         "## 一、五维能力画像",
@@ -604,6 +713,19 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
     if comp["final_score_pct"] is not None:
         lines.append("- " + coverage_credit_description(report))
     lines.append("- 同场会话可以贡献多道题。有效样本量反映权重差异，不能据此推断独立工作次数或跨人排名。")
+
+    if report.get("action_evidence"):
+        lines.extend(["", "### 具体选择的证据", "",
+                      "下列是已有题目的分项计数。同一选择只计一次，机器自动执行不增加次数。",
+                      "", "| 题号 | 人的选择 | 可评 | 抽中 | 实测 | 来自会话 | 高阶 / 及格 / 失败 |",
+                      "|---|---|---:|---:|---:|---:|---:|"])
+        for action in ACTION_LABELS:
+            row = report["action_evidence"][action]
+            eligible = row["eligible"] if row["eligible"] is not None else "—"
+            selected = row["selected"] if row["selected"] is not None else "—"
+            lines.append(f"| {row['check_id']} | {row['name']} | {eligible} | {selected} | {row['n']} | "
+                         f"{row['sessions']} | {row['strong']} / {row['basic']} / {row['fail']} |")
+        lines.extend(["", *("- " + note for note in action_notes(report))])
 
     if report["top_weaknesses"]:
         lines.extend(["", "## 三、按实测失败次数列出的复核样例", ""])

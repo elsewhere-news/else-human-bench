@@ -12,6 +12,7 @@ from typing import Any
 from pipeline.redaction import redact_data, redact_text
 
 from . import L3_RUBRIC_VERSION
+from .action_review import review_cli
 from .cache import SemanticCache
 from .concurrency import AdaptiveConcurrencyGate
 from .context_builder import SnapshotEvidence, SessionView, build_session_view, index_session_turns, load_snapshot_sessions
@@ -19,8 +20,10 @@ from .repeated_inputs import d5_cue_keys, index_repeated_inputs
 from .l2_segmenter import get_cached_l2, pack_l2_work_units, segment_sessions_batch
 from .l3_judge import decision_point_id, judge_decision_point, judge_episode
 from .llm_client import LLMBackend, MeteredBackend, summarize_usage
+from .method_evidence import design_coverage
 from .sampler import (
-    DEFAULT_MAX_DECISIONS,
+    SamplingPlan,
+    decision_limit,
     DEFAULT_MAX_EPISODES,
     DEFAULT_MAX_SESSIONS,
     SAMPLING_DESIGN_VERSION,
@@ -83,6 +86,8 @@ def evaluate_session_views(
     capture_degraded_override: bool | None = None,
     session_weights: dict[str, float] | None = None,
     sampling_meta: dict[str, Any] | None = None,
+    session_plan: SamplingPlan | None = None,
+    method_leads: set[str] | None = None,
     continue_on_error: bool = False,
     progress_cb=None,
 ) -> dict[str, Any]:
@@ -100,6 +105,7 @@ def evaluate_session_views(
     meta = dict(sampling_meta or {})
     meta.setdefault("sampling_design_version", SAMPLING_DESIGN_VERSION)
     meta.setdefault("sampled_sessions", len(session_views))
+    meta.setdefault("max_sessions", None)
     meta.setdefault("filtered_run", False)
     completed = {}
     pending = []
@@ -141,14 +147,28 @@ def evaluate_session_views(
         pairs = [(v, {**completed[v.target_key], "session_inclusion_probability":
                       1.0 / session_weights[v.target_key] if session_weights is not None else 1.0})
                  for v in session_views if v.target_key in completed]
+        reviewer = MeteredBackend(l2_backend or backend, gate)
+        pairs, review, review_errors = review_cli(
+            pairs, reviewer, pool, cache=cache, snapshot=manifest_sha256, batched=batch_mode,
+            max_retries=max_retries, continue_on_error=continue_on_error)
+        review["calls"] = reviewer.calls
+        review["design_coverage"] = design_coverage(pairs, method_leads)
+        meta["action_review"] = review
+        for view in session_views:
+            if view.target_key in review_errors:
+                failures.append({"stage": "l2_action_review", "session_key": view.session_key,
+                                 "error": review_errors[view.target_key]})
+        if progress_cb and review["batches"]:
+            progress_cb(review["reviewed_points"], review["planned_points"], "[L2 action review]")
         if force_full or max_episodes is not None:
             plan = plan_episode_sample(pairs, max_episodes=max_episodes, salt=sample_salt,
                                        force_full=force_full, session_weights=session_weights)
             selected = [(v, ep, None) for v, rec in pairs for ep in rec["episodes"]
                         if ep["ep_uid"] in plan.selected_ids]
         else:
-            limit = DEFAULT_MAX_DECISIONS if max_decisions is None else max_decisions
-            plan = plan_decision_sample(pairs, max_decisions=limit, salt=sample_salt, session_weights=session_weights)
+            limit = decision_limit(len(session_views)) if max_decisions is None else max_decisions
+            plan = plan_decision_sample(pairs, max_decisions=limit, salt=sample_salt,
+                                        session_weights=session_weights, session_plan=session_plan)
             selected = [(v, ep, cutoff) for v, rec in pairs for ep in rec["episodes"]
                         for cutoff in sorted(plan.selected_points.get(ep["ep_uid"], ()))]
         meta["episodes"] = plan.metadata
@@ -214,14 +234,16 @@ def evaluate_session_views(
     report["failed_episodes"] = failed_episodes
     report["execution_status"] = "partial" if (failures or failed_episodes or report["coverage"]["input_limit_turns"]) else "completed"
     canary_usage = (routing_meta or {}).get("canary_usage") or None
-    usage = {"l2": l2.usage, "l3": l3.usage, "canary": canary_usage}
+    usage = {"l2": summarize_usage([l2.usage, reviewer.usage]), "l3": l3.usage, "canary": canary_usage}
     usage["combined"] = summarize_usage([row for row in usage.values() if row is not None])
     report["performance"] = {
         "token_usage": usage,
         "l2_session_cache_hits": len(session_views) - len(pending),
         "l3_unit_cache_hits": sum(row.get("llm_calls") == 0 for row in judged.values()),
-        "batch_mode": batch_mode, "l2_work_units": len(pending), "l2_llm_calls": l2.calls,
-        "l2_batch_fallbacks": batch_fallbacks, "l3_work_units": len(selected), "l3_llm_calls": l3.calls,
+        "batch_mode": batch_mode, "l2_work_units": len(pending), "l2_llm_calls": l2.calls + reviewer.calls,
+        "l2_batch_fallbacks": batch_fallbacks, "l2_action_review_calls": review["calls"],
+        "l2_action_review_usage": reviewer.usage,  # Already included in L2 and combined totals.
+        "l3_work_units": len(selected), "l3_llm_calls": l3.calls,
         "l3_batch_fallbacks": 0, "concurrency": gate.stats(), "wall_seconds": round(time.monotonic()-start, 2),
     }
     report = redact_data(report)
@@ -300,6 +322,7 @@ def evaluate_snapshot(
         salt=eff_salt,
         force_full=eff_full,
         d5_cues=d5_cue_keys(all_sessions, raw_telemetry, repeated_inputs),
+        raw_telemetry=raw_telemetry,
     )
     selected = plan.selected_sessions
     session_weights = plan.session_weights
@@ -348,6 +371,8 @@ def evaluate_snapshot(
             capture_degraded_override=capture_degraded_override,
             session_weights=session_weights,
             sampling_meta=sampling_meta,
+            session_plan=plan,
+            method_leads=plan.method_leads,
             continue_on_error=continue_on_error,
             progress_cb=progress_cb,
         )

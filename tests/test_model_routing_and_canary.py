@@ -179,8 +179,10 @@ class SyntheticCanaryPrivacyTests(unittest.TestCase):
             for exp in case["expected_l3"]:
                 all_expected_cids.add(exp["check_id"])
                 self.assertIn(exp["check_id"], cand_ids, f"{case['case_id']} missing candidate {exp['check_id']}")
-        # All 12 checks across D1-D5 must be covered by the 20-case synthetic suite!
-        self.assertEqual(len(all_expected_cids), 12)
+        # All 13 checks across D1-D5 must be covered by the 20-case synthetic suite!
+        from semantic.schemas import CHECKS, EVENT_TYPES
+        self.assertEqual(all_expected_cids, set(CHECKS))
+        self.assertEqual({ev for case in cases for ev in case["expected_l2"]["required_events"]}, set(EVENT_TYPES))
 
 
 class HostDetectionAndPaidApiGuardTests(unittest.TestCase):

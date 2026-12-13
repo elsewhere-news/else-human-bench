@@ -8,12 +8,96 @@ import re
 from pipeline.redaction import redact_text
 
 from .context_builder import SessionView
-from .schemas import CHECKS, EVENT_TO_CHECKS, event_identity
+from .schemas import CHECKS, EVENT_TO_CHECKS, HUMAN_CHOICE_EVENTS, event_identity, normalize_target
+
+
+def capacity_sources(view: SessionView, event: dict) -> tuple[int, int] | None:
+    """Locate two distinct excerpts in human inputs on the decision branch.
+
+    This is an audit of provenance only. No keyword can prove there was a
+    review bottleneck or change the verdict of a supervision question.
+    """
+    indices = event.get("turn_indices") or []
+    if not indices or event.get("event_type") != "review_capacity":
+        return None
+    condition = str(event.get("target") or "").strip(' "“”「」')
+    action = str(event.get("evidence_note") or "").strip(' "“”「」')
+    if (not condition or not action or condition in action or action in condition
+            or "[REDACTED:" in condition or "[REDACTED:" in action):
+        return None
+    cutoff = view.turn_by_index(max(indices))
+    if (not cutoff or cutoff.possible_text_sources or cutoff.evidence_status != "scorable"
+            or action not in cutoff.user_text):
+        return None
+    ancestors = {record.event_id for record in cutoff.prior_evidence} if cutoff.as_of_submission else None
+    for i in sorted(set(indices), reverse=True):
+        turn = view.turn_by_index(i)
+        if (not turn or turn.possible_text_sources or turn.evidence_status != "scorable"
+                or (ancestors is not None and i != cutoff.turn_index and turn.event_id not in ancestors)):
+            continue
+        if condition not in turn.user_text:
+            continue
+        if i != cutoff.turn_index:
+            return i, cutoff.turn_index
+        text = turn.user_text
+        if (text.find(condition) + len(condition) <= text.rfind(action)
+                or text.find(action) + len(action) <= text.rfind(condition)):
+            return i, cutoff.turn_index
+    return None
+
+
+def distinct_actions(events: list[dict], stage: str | None = None) -> list[dict]:
+    """Resolve competing descriptions of one action before counting or sampling it.
+
+    Direction and supervision can coexist, but must name different decisions.
+    The unit of D4-C2 is the supervision arrangement at this decision, not a
+    point per worker or per limit in that arrangement. S1 examines hypotheses
+    before a commission; testing one is not also inspecting a deliverable.
+    """
+    alternatives = {
+        "review_capacity": ("delegation_scope", "decision_fork"),
+        "delegation_scope": ("decision_fork",),
+        "delivery_or_release_gate": ("verification_design",),
+        "method_design": ("method_reuse_opportunity",),
+    }
+    suppressed = set()
+    capacity = set()
+    hypotheses = set()
+    for ev in events:
+        if ev.get("turn_indices"):
+            cutoff = max(ev["turn_indices"])
+            if ev.get("event_type") == "review_capacity":
+                capacity.add(cutoff)
+            if stage == "S1" and ev.get("event_type") == "unverified_claim_or_tradeoff":
+                hypotheses.add(cutoff)
+            for other in alternatives.get(ev.get("event_type"), ()):
+                suppressed.add((other, normalize_target(ev.get("target", "")), cutoff))
+    if not suppressed and not hypotheses:
+        return events
+    kept = []
+    for ev in events:
+        if ev.get("turn_indices"):
+            cutoff = max(ev["turn_indices"])
+            kind = ev["event_type"]
+            if (kind == "delegation_scope" and cutoff in capacity
+                    or kind == "verification_design" and cutoff in hypotheses
+                    or (kind, normalize_target(ev.get("target", "")), cutoff) in suppressed):
+                continue
+        kept.append(ev)
+    return kept
 
 
 def human_event_turns(view: SessionView, event: dict, start: int) -> list[int]:
     """Exclude upstream instructions without promoting older background to a new decision."""
     indices = list(event.get("turn_indices") or [])
+    if indices and event.get("event_type") in HUMAN_CHOICE_EVENTS:
+        # A copied upstream brief cannot become a user's design or authorization.
+        # Never move the cutoff back to an earlier real turn to rescue it.
+        choice = view.turn_by_index(max(indices))
+        # A metadata-only sampling replay may have no view turns at all. It can
+        # inventory labelled events but cannot build an L3 decision packet.
+        if view.turns and (not choice or choice.possible_text_sources or choice.evidence_status != "scorable"):
+            return []
     if event.get("event_type") not in ("framing_request", "constrained_change"):
         return indices
     human = [i for i in indices if not ((turn := view.turn_by_index(i)) and turn.possible_text_sources)]
@@ -27,13 +111,15 @@ def candidate_inventory(session_view: SessionView, episode: dict) -> tuple[list[
     excluded: dict[str, int] = {}
     candidates: list[dict] = []
     seen: set[tuple[str, str, int | None]] = set()
-    for ev in episode.get("events") or []:
+    for ev in distinct_actions(episode.get("events") or [], episode.get("stage")):
         et = ev.get("event_type")
         target = str(ev.get("target") or "default")
         ev_turns = human_event_turns(session_view, ev, episode.get("u_start", 1))
         if not ev_turns:
             continue
         _, normalized, cutoff = event_identity(et, target, ev_turns)
+        if et == "method_reuse_opportunity":
+            cutoff = max(ev_turns)
         for cid in EVENT_TO_CHECKS.get(et, ()):
             dedupe_key = (cid, normalized, cutoff)
             if dedupe_key in seen:
@@ -61,6 +147,9 @@ def candidate_inventory(session_view: SessionView, episode: dict) -> tuple[list[
                     "evidence_note": redact_text(ev.get("evidence_note", "")),
                 }
             )
+            if et == "review_capacity" and (sources := capacity_sources(session_view, ev)):
+                # Never added to the L3 wire schema or the anonymous package.
+                candidates[-1]["capacity_source_turns"] = list(sources)
     return candidates, excluded
 
 

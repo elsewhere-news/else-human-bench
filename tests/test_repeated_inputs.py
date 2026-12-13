@@ -41,7 +41,12 @@ class Capture(LLMBackend):
 
     def _call_once(self, *, system_prompt, user_prompt, schema, schema_name):
         self.prompts.append(user_prompt)
-        reply = {"episodes": [arc()]} if schema_name == "l2_segmentation" else scripted_checks(user_prompt)
+        if schema_name == "l2_segmentation":
+            reply = {"episodes": [arc()]}
+        elif schema_name == "l2_method_review":
+            reply = {"items": [{"id": 0, "remove": []}]}
+        else:
+            reply = scripted_checks(user_prompt)
         return LLMCallResult(reply, self.backend_name, self.model_id, 1)
 
 
@@ -57,7 +62,7 @@ class RepeatedInputs(unittest.TestCase):
             backend = Capture()
             bundle = evaluate_snapshot(snap, root / "cli", backend, session_ids={"new"})
             self.assertEqual(bundle["score_report"]["checks"]["D5-C1"]["basic"], 1)
-            self.assertEqual(len(backend.prompts), 2)
+            self.assertEqual(len(backend.prompts), 3)
 
             gui = root / "gui"
             l2 = export_l2_shards(snap, gui, judge_model="fiction", session_ids={"new"})
@@ -65,9 +70,18 @@ class RepeatedInputs(unittest.TestCase):
             item, = json.loads(Path(sh["input_path"]).read_text())["items"]
             Path(sh["output_path"]).write_text(json.dumps(
                 {"binding": sh["binding"], "results": {item["item_id"]: {"episodes": [arc()]}}}))
+            review = import_l2_and_export_l3(snap, gui, judge_model="fiction")
+            self.assertEqual(review["status"], "needs_action_review")
+            shard, = review["shards"]
+            self.assertIn("工作方法", Path(shard["worker_prompt_path"]).read_text())
+            method, = json.loads(Path(shard["input_path"]).read_text())["items"]
+            self.assertEqual(method["mode"], "method")
+            Path(shard["output_path"]).write_text(json.dumps(
+                {"binding": shard["binding"], "results": {method["item_id"]: {
+                    "items": [{"id": 0, "remove": []}]}}}))
             l3 = import_l2_and_export_l3(snap, gui, judge_model="fiction")
             group, = json.loads(Path(l3["shards"][0]["input_path"]).read_text())["items"]
-            self.assertEqual([item["prompt"], group["prompt"]], backend.prompts)
+            self.assertEqual([item["prompt"], method["prompt"], group["prompt"]], backend.prompts)
             for prompt in backend.prompts:
                 self.assertIn("全文相同，附件引用不同", prompt)
                 self.assertIn("本月独立第二批", prompt)

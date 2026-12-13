@@ -6,7 +6,7 @@ Subcommands:
   export-canary         Check canary cache or export 20-case synthetic canary prompts for host subagents
   score-canary          Score host-subagent synthetic canary outputs and update persistent SQLite cache
   export-l2             Export cache-aware L2 windows in bounded worker packets
-  import-l2-export-l3   Validate L2 outputs (exit 2 w/ retry shards on error) and export bounded packets of isolated L3 decision items
+  import-l2-export-l3   Validate L2, request action reviews if needed, then export L3 (exit 2 on receipt errors)
   import-l3-score       Validate L3 outputs (exit 2 w/ retry shards on error), score, build submission & optional HTML
 """
 from __future__ import annotations
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     p_l2.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS)
     l3_sample = p_l2.add_mutually_exclusive_group()
     l3_sample.add_argument("--max-decisions", type=int,
-                           help=f"Limit eligible L3 decision points (default: {DEFAULT_MAX_DECISIONS})")
+                           help=f"Override the L3 point cap (default: 435 to {DEFAULT_MAX_DECISIONS}, based on selected sessions)")
     l3_sample.add_argument("--max-episodes", type=int, help="Use work-arc sampling with this L3 limit")
     p_l2.add_argument("--full", action="store_true", help="Use all readable sessions and judge all eligible work arcs")
     p_l2.add_argument("--sample-stratified", type=int)

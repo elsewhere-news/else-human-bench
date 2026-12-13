@@ -9,7 +9,7 @@ from typing import Any
 
 from pipeline.redaction import redact_text
 
-from .schemas import DIMENSIONS
+from .schemas import CHECKS, DIMENSIONS, EVENT_TYPES, LEGACY_CHECKS, LEGACY_EVENT_TYPES
 from .scoring import (
     CAPTURE_DEGRADED_GAP_RATIO,
     DIM_MIN_NEFF,
@@ -40,6 +40,7 @@ _MODEL_PROVIDER = re.compile(r"^(?:openai|anthropic|google|deepseek|moonshotai|a
 _MODEL_UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
 _OPAQUE_ID = re.compile(r"[a-f0-9]{32,64}")
 _TIERS = ("strong", "basic", "fail")
+_RETURNED_COUNTS = (*_TIERS, "excluded_model_only", "not_triggered_count")
 _BEHAVIOR_COUNTS = (
     "actor_attribution_counts", "episode_stage_counts", "event_type_counts", "event_arc_counts",
 )
@@ -139,7 +140,7 @@ def _ordered(values: tuple[int | None, ...], label: str) -> None:
         raise ValueError(f"Inconsistent counts at {label}")
 
 
-def _check_estimate(check: dict, path: str) -> tuple[int, tuple[float, float] | None]:
+def _check_estimate(check: dict, path: str, *, strict_moments=False) -> tuple[int, tuple[float, float] | None]:
     pairs = [(check[tier], check[f"weighted_{tier}"]) for tier in _TIERS]
     n = sum(count for count, _ in pairs)
     q = check["weight_sq_sum"]
@@ -155,6 +156,18 @@ def _check_estimate(check: dict, path: str) -> tuple[int, tuple[float, float] | 
         return n, None
     if q is None or w < n - 1e-6 or not w * w / n - 1e-4 <= q <= w * w + 1e-4:
         raise ValueError(f"Inconsistent weight moments at {path}.weight_sq_sum")
+    if strict_moments:
+        # Each inverse inclusion weight is >= 1, within each tier as well as
+        # overall. The minimum spreads mass evenly; the maximum puts every
+        # excess unit on one observation per tier.
+        nonempty = [(count, weight) for count, weight in pairs if count]
+        if any(weight < count - 1e-6 for count, weight in nonempty):
+            raise ValueError(f"Inconsistent tier weight at {path}")
+        lower = math.fsum(weight * weight / count for count, weight in nonempty)
+        upper = math.fsum((weight - count + 1) ** 2 + count - 1 for count, weight in nonempty)
+        tol = max(1e-4, q * 1e-12)
+        if not lower - tol <= q <= upper + tol:
+            raise ValueError(f"Inconsistent tier moments at {path}.weight_sq_sum")
     return n, (kish_effective_n(w, q), (strong + 0.5 * basic) / w)
 
 
@@ -168,6 +181,19 @@ def _weighted_counts(raw: dict, weighted: dict, path: str) -> None:
             _weighted_counts(count, weight, child)
         elif weight is None or (count == 0) != (weight == 0) or weight < count - 1e-6:
             raise ValueError(f"Inconsistent weighted counts at {child}")
+
+
+def _check_event_support(code: str, check: dict, events: dict) -> None:
+    """Each L2 event can yield at most one returned result per supported check."""
+    rule = CHECKS[code]
+    triggers = (rule["event_type"], *rule.get("also_triggered_by", ()))
+    # Old inventories omit the new alternatives. L3 subsampling, merged
+    # candidates and failures can reduce the number returned. Compare only
+    # raw counts: L2 and L3 inverse weights use different probabilities.
+    available = sum(int(events.get(event, 0)) for event in triggers)
+    returned = sum(int(check[field]) for field in _RETURNED_COUNTS)
+    if returned > available:
+        raise ValueError(f"More results than triggering events at checks.{code}")
 
 
 def _match_number(value: float | None, expected: float | None, tolerance: float, path: str) -> None:
@@ -189,6 +215,17 @@ def _checked_ratio(numerator: int | None, denominator: int | None, reported: flo
     return calculated
 
 
+def _check_selection(selected, eligible, source: dict, field: str, path: str) -> None:
+    """V7 budgets describe the draw before execution failures. Null means uncapped."""
+    if field not in source:
+        raise ValueError(f"Missing required field at {path}")
+    limit = source[field]
+    if selected is None or (limit is not None and selected > limit):
+        raise ValueError(f"Inconsistent counts at {path}")
+    if eligible is not None and selected != (eligible if limit is None else min(eligible, limit)):
+        raise ValueError(f"Inconsistent counts at {path}")
+
+
 def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tuple[bool, bool]:
     snapshot = coverage["full_snapshot_gap_stats"]
     evidence_ratio = coverage["evidence_gap_ratio"]
@@ -204,10 +241,18 @@ def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tupl
                    ("completed_sessions", "sampled_sessions", "total_scorable_sessions")), "L2 sampling")
     episodes = sampling["episodes"]
     unit = episodes.get("unit")
-    if unit is None and (sampling_design_version in (4, 5) or "limit" in episodes):
+    typed = sampling_design_version in (4, 5, 6, 7)
+    if unit is None and (typed or "limit" in episodes):
         raise ValueError("Missing required field at coverage.sampling.episodes.unit")
-    if unit == "decision_point" and sampling_design_version not in (4, 5):
-        raise ValueError("Decision points require sampling design v4 or v5 at coverage.sampling.episodes.unit")
+    if unit == "decision_point" and not typed:
+        raise ValueError("Decision points require sampling design v4 or later at coverage.sampling.episodes.unit")
+    if sampling_design_version == 7:
+        _check_selection(sampling["sampled_sessions"], sampling["total_scorable_sessions"],
+                         sampling, "max_sessions", "coverage.sampling.max_sessions")
+        _check_selection(episodes["selected_episodes"], episodes["eligible_episodes"],
+                         episodes, "limit", "coverage.sampling.episodes.limit")
+    elif "max_sessions" in sampling:
+        raise ValueError("Unexpected field at coverage.sampling.max_sessions")
     _ordered(tuple(episodes[name] for name in
                    ("completed_episodes", "selected_episodes", "eligible_episodes")), "L3 sampling")
     _ordered((episodes["selected_episodes"], episodes.get("limit")), "coverage.sampling.episodes.limit")
@@ -226,6 +271,26 @@ def validate_research_submission(payload: Any) -> None:
     """Reproduce scoring from the transported moments, with content-free errors."""
     _validate_node(payload, _SCHEMA, "submission")
     profile = payload["capability_profile"]
+    versions = payload["submission_meta"]["bench_versions"]
+    split = versions["l3_rubric_version"] == "3.2"
+    if versions.get("sampling_design_version") == 7 and not split:
+        raise ValueError("Sampling design v7 requires rubric 3.2 at submission_meta.bench_versions.l3_rubric_version")
+    fixed_denominator = versions["scoring_version"] in ("4.0", "4.1")
+    if split and versions["scoring_version"] != "4.1":
+        raise ValueError("Inconsistent value at submission_meta.bench_versions.scoring_version")
+    for key in ("l2_spec_version", "l3_rubric_version"):
+        if ((versions[key] == "3.2") != split or
+                (versions[key] in ("3.1", "3.2")) != fixed_denominator):
+            raise ValueError(f"Inconsistent value at submission_meta.bench_versions.{key}")
+    # The JSON envelope is shared across generations. The rubric determines the
+    # *exact* set of counters. Neither dropping nor backdating a new field is OK.
+    expected_checks = CHECKS.keys() if split else set(LEGACY_CHECKS)
+    expected_events = set(EVENT_TYPES if split else LEGACY_EVENT_TYPES)
+    if profile["checks"].keys() != expected_checks:
+        raise ValueError("Inconsistent question inventory at capability_profile.checks")
+    for group in ("event_type_counts", "event_arc_counts", "weighted_event_type_counts", "weighted_event_arc_counts"):
+        if profile[group].keys() != expected_events:
+            raise ValueError(f"Inconsistent event inventory at capability_profile.{group}")
     for group in _BEHAVIOR_COUNTS:
         weighted = f"weighted_{group}"
         _weighted_counts(profile[group], profile[weighted], weighted)
@@ -233,11 +298,6 @@ def validate_research_submission(payload: Any) -> None:
         if count > profile["event_type_counts"][event]:
             raise ValueError(f"Inconsistent event and arc counts at event_arc_counts.{event}")
 
-    versions = payload["submission_meta"]["bench_versions"]
-    fixed_denominator = versions["scoring_version"] in ("4.0", "4.1")
-    for key in ("l2_spec_version", "l3_rubric_version"):
-        if (versions[key] == "3.1") != fixed_denominator:
-            raise ValueError(f"Inconsistent value at submission_meta.bench_versions.{key}")
     capture_degraded, execution_degraded = _coverage_gates(profile["coverage"], versions.get("sampling_design_version"))
     checks = profile["checks"]
     credits = []
@@ -247,7 +307,10 @@ def validate_research_submission(payload: Any) -> None:
     for dimension, meta in DIMENSIONS.items():
         estimates = []
         for code in meta["checks"]:
-            n, estimate = _check_estimate(checks[code], f"checks.{code}")
+            if code not in expected_checks:
+                continue
+            n, estimate = _check_estimate(checks[code], f"checks.{code}", strict_moments=split)
+            _check_event_support(code, checks[code], profile["event_type_counts"])
             n_total += n
             if estimate is not None:
                 estimates.append(estimate)

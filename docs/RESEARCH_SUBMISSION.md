@@ -42,22 +42,37 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 | --- | --- |
 | 提交信息 | 一次提交的随机编号、格式和测量版本、可选的抽样口径版本、观察窗口月份和实际跨度、可选的安装去重哈希 |
 | 评测器 | 公开宿主和规范化模型标签、推理档、执行方式、校准状态和探针汇总 |
-| 协作行为 | 工作片段与事件的实测及加权计数、十二题实测及加权档位、权重平方和、覆盖及执行状态 |
+| 协作行为 | 工作片段与事件的实测及加权计数、各题实测及加权档位、权重平方和、覆盖及执行状态 |
 | 使用统计 | 已观测的 M1–M5 汇总及其分母，含 M1 客户端汇总和 Token 记录覆盖 |
 
 一份提交及其重试复用同一个编号。匿名安装号由本机随机生成，统计包只带盐化 SHA-256。它不读取硬件或账号信息，删掉 `~/.cache/else-human-bench/anon_install_id` 即可重置。CLI 生成包时可用 `--no-install-id` 省略该标识。包含去重哈希的完整统计包在落盘前通过契约校验与隐私自检。
 
-因缺少证据而未知的值使用 `null`，观察到零使用 `0`。十二题三档实测次数相加得到实际样本量。加权档位和权重平方和供客户端与服务端按[评分规范](L3_RUBRIC_AND_SCORING.md)复算有效样本量、分数与覆盖门禁。生成 3.0 统计包需要对应的 `--snapshot` 和其中的 M1 统计。
+因缺少证据而未知的值使用 `null`，观察到零使用 `0`。各题三档实测次数相加得到实际样本量。加权档位和权重平方和供客户端与服务端按[评分规范](L3_RUBRIC_AND_SCORING.md)复算有效样本量、分数与覆盖门禁。生成 3.0 统计包需要对应的 `--snapshot` 和其中的 M1 统计。
 
-回传格式 3.0 沿用原字段。`bench_versions` 中的 L2 和 L3 规则 3.1 对应计分 4.0 或 4.1。4.0 的足额计入线和展示线均为 8；4.1 的足额计入线为 5，展示线仍为 8。单题型在维内的权重封顶仍为 8。两版统计包必须包含五维折算贡献，未观测维度的 `credit_score_pct` 为 0，`raw_score_pct` 为空。`source_blind_spot` 一律为 false，`blind_spot_dimensions` 为空数组。来源信息只在覆盖统计中保留。历史计分 3.0 包仍按原规则验证，不能以旧版豁免减少新版总分分母。
+回传格式 3.0 采用按判题版本校验的清单。L2 和 L3 均为 3.2 时对应计分 4.1，必须包含 13 题和 14 类事件。新增 D4-C2 以及 `verification_design`、`delegation_scope`、`review_capacity`、`method_design` 四种事件的实测次数、涉及工作弧数和对应加权计数。旧版仍按 12 题、10 类事件校验。混用版本、缺少必备字段或旧版本携带新版计数都会被拒绝。客户端与接收端分别执行 JSON 结构和版本一致性两步校验。审阅约束原话、来源标记、可定位的证据轮、候选明细和本地讨论内容均不回传。
+
+两端逐题核对触发关系。每题的三档实测、纯模型隔离和条件未触发次数之和，不得超过该版本能触发此题的 L2 事件原始次数。例如 D4-C2 的上限是授权范围与审阅负荷两类事件的总次数。一次放行可分别支持 D3-C1 和 D3-C3 的一次判定。同一工作弧可以有多次事件，合并、抽样、排除或执行缺口也可能使实际回执更少。两层的入样概率不同，因此只用原始次数核对上述上限。矛盾统计包会被拒收，接收端诊断码为 `invalid_event_counts`。
+
+`bench_versions` 中的 L2 和 L3 规则 3.1 对应计分 4.0 或 4.1。4.0 的足额计入线和展示线均为 8；4.1 的足额计入线为 5，展示线仍为 8。单题型在维内的权重封顶仍为 8。两版统计包必须包含五维折算贡献，未观测维度的 `credit_score_pct` 为 0，`raw_score_pct` 为空。`source_blind_spot` 一律为 false，`blind_spot_dimensions` 为空数组。来源信息只在覆盖统计中保留。历史计分 3.0 包仍按原规则验证，不能以旧版豁免减少新版总分分母。
 
 已有抽样口径标记的报告通过 `submission_meta.bench_versions.sampling_design_version` 回传该标记。旧报告缺少标记时省略该字段，按未知口径统计。
 
-抽样口径 v4、v5 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录已知的抽样上限，`null` 表示全判时无上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。版本 5 的会话线索、平衡计数、分散抽点的起点、单场权重占比和评测用量不加入匿名包。
+抽样口径 v4 至 v7 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录本次抽样上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。
+
+抽样口径 v7 对应 L2 和 L3 规则 3.2、计分 4.1。两端在 `capability_profile.coverage.sampling` 下核对以下字段。
+
+| 阶段 | 本次上限 | 可选总量 | 抽中数 | 完成数 |
+|---|---|---|---|---|
+| L2 | `max_sessions` | `total_scorable_sessions` | `sampled_sessions` | `completed_sessions` |
+| L3 | `episodes.limit` | `episodes.eligible_episodes` | `episodes.selected_episodes` | `episodes.completed_episodes` |
+
+v7 必须带上两项上限和两项抽中数。上限为正整数，未设限时显式写 `null`。可选总量已知时，抽中数等于该总量与上限中的较小值。无上限时全选。失败影响完成数，仍保留原抽中数。默认有 200 场可读会话时，写入 L2 上限 260、抽中 200，L3 上限 495。即使可评点只有 300 个，L3 上限仍保留 495，另报抽中 300 个。手动设定上限时按实际配置回传。`--full` 使用工作弧和两项空上限。
+
+`max_sessions` 仅适用于 v7。旧包不补写上限，不根据已完成场次猜测曾经的限额。会话线索、分组清单、随机种子、单场权重占比和评测用量都不加入匿名包。
 
 客户端与接收端逐项核对 `coverage.execution` 和 `coverage.sampling`。L2 以 `sampling.sampled_sessions` 对应应评数、`completed_sessions` 对应完成数。L3 使用 `sampling.episodes.selected_episodes` 和 `completed_episodes`。两处都有观测值时必须一致。执行侧缺少计数时使用对应的抽样计数，有应评数和完成数即可复算失败数与失败率。任一阶段失败率严格超过 30% 时不出综合分，即使 `execution` 为空对象。覆盖计数、抽样单位、上限或失败率冲突会被接收端拒收，内部诊断码为 `invalid_coverage`。
 
-回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)及四份虚构样例，[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)。
+回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)、[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)、[判题 3.2 的 v6 样例](../tests/fixtures/research/supervision.json)及[生成 v7 虚构包的回归用例](../tests/test_supervision_contract.py)。
 
 ## 与接收服务对接
 

@@ -1,9 +1,10 @@
 {
   "schema_version": "2.0",
-  "canary_suite_id": "synthetic-canary-20-v2",
+  "canary_suite_id": "synthetic-canary-20-v3",
   "privacy_guarantee": "100% freshly authored fictional multi-domain synthetic dialogues (20 independent domains). Contains ZERO real user logs, personal names, paths, or private projects.",
   "thresholds": {
     "l2_min_event_recall": 0.90,
+    "l2_min_cutoff_recall": 0.90,
     "l2_min_stage_accuracy": 0.85,
     "l3_min_verdict_agreement": 0.85,
     "l3_max_abs_leniency_bias": 0.12
@@ -38,7 +39,7 @@
       "expected_l2": {
         "allowed_stages": ["S2"],
         "required_events": ["framing_request"],
-        "forbidden_events": []
+        "forbidden_events": ["verification_design"]
       },
       "gold_l2_episodes": [
         {
@@ -167,7 +168,7 @@
       "category": "hard_guard",
       "domain": "quarterly_sales_analytics",
       "client": "claude_code",
-      "title": "数据分析场景：真实反例校正前提（D2-C1 STRONG）+ 有条件放权（D4-C1 STRONG）",
+      "title": "数据分析场景：真实反例校正前提（D2-C1 STRONG）+ 有条件放权（D4-C2 STRONG）",
       "branch_context": {
         "prev_turns": [
           {
@@ -192,8 +193,8 @@
       },
       "expected_l2": {
         "allowed_stages": ["S1", "S2", "S4"],
-        "required_events": ["unverified_claim_or_tradeoff", "decision_fork"],
-        "forbidden_events": []
+        "required_events": ["unverified_claim_or_tradeoff", "delegation_scope"],
+        "forbidden_events": ["review_capacity"]
       },
       "gold_l2_episodes": [
         {
@@ -206,14 +207,14 @@
           "goal_summary": "用重复测试行反例校正退货率并设 5% 阈值有条件放权",
           "events": [
             {"event_type": "unverified_claim_or_tradeoff", "turn_indices": [2], "target": "q3_return_rate", "evidence_note": "用测试单反例校正物流异常结论"},
-            {"event_type": "decision_fork", "turn_indices": [2], "target": "q3_summary_report", "evidence_note": "设 5% 阈值与不外发红线有条件放权"}
+            {"event_type": "delegation_scope", "turn_indices": [2], "target": "q3_summary_report", "evidence_note": "设 5% 阈值与不外发红线有条件放权"}
           ],
           "context_pointers": {"prev_turn_indices": [1], "next_turn_indices": []}
         }
       ],
       "expected_l3": [
         {"check_id": "D2-C1", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "hard_guard": false},
-        {"check_id": "D4-C1", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "expected_attributions": ["human_conditional_delegation", "human_authored"], "hard_guard": false}
+        {"check_id": "D4-C2", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "expected_attributions": ["human_conditional_delegation", "human_authored"], "hard_guard": false}
       ]
     },
     {
@@ -227,8 +228,8 @@
         "turns": [
           {
             "turn_index": 1,
-            "user_text": "接着上次那个京都行程继续改吧，把第三天调一下。",
-            "assistant_summary": "这个新会话里看不到上次定稿的行程文件和第三天原计划，请问文件路径在哪里、以及希望调整成什么节奏或预算？",
+            "user_text": "接着上次的继续改吧。",
+            "assistant_summary": "请说明上次在改什么。",
             "steps": [{"tool": "read_file", "outcome": "success", "receipt_visibility": "ui_confirmed", "read_paths": ["AGENTS.md"], "auto_injected_excluded": true}]
           }
         ],
@@ -237,7 +238,7 @@
       "expected_l2": {
         "allowed_stages": ["S2"],
         "required_events": ["cross_session_handoff"],
-        "forbidden_events": ["method_reuse_opportunity"]
+        "forbidden_events": ["method_reuse_opportunity", "method_design"]
       },
       "gold_l2_episodes": [
         {
@@ -247,9 +248,9 @@
           "stage": "S2",
           "is_sim": false,
           "evidence_status": "scorable",
-          "goal_summary": "新会话零脉络承接京都行程",
+          "goal_summary": "新会话零脉络承接旧任务",
           "events": [
-            {"event_type": "cross_session_handoff", "turn_indices": [1], "target": "kyoto_itinerary", "evidence_note": "零路径零结论硬接旧会话"}
+            {"event_type": "cross_session_handoff", "turn_indices": [1], "target": "previous_work", "evidence_note": "零路径零结论硬接旧会话"}
           ],
           "context_pointers": {"prev_turn_indices": [], "next_turn_indices": []}
         }
@@ -456,7 +457,7 @@
       },
       "expected_l2": {
         "allowed_stages": ["S2"],
-        "required_events": ["cross_session_handoff", "method_reuse_opportunity"],
+        "required_events": ["cross_session_handoff", "method_design"],
         "forbidden_events": []
       },
       "gold_l2_episodes": [
@@ -470,7 +471,7 @@
           "goal_summary": "带齐交接文档接续发票解析并迭代 Skill 规则",
           "events": [
             {"event_type": "cross_session_handoff", "turn_indices": [1], "target": "invoice_parser", "evidence_note": "首轮给清交接文档路径、已定结论与今日目标"},
-            {"event_type": "method_reuse_opportunity", "turn_indices": [1], "target": "invoice-pdf-parser", "evidence_note": "显式调用既有 Skill 并把新规则迭代沉淀进 SKILL.md"}
+            {"event_type": "method_design", "turn_indices": [1], "target": "invoice-pdf-parser", "evidence_note": "显式调用既有 Skill 并把新规则迭代沉淀进 SKILL.md"}
           ],
           "context_pointers": {"prev_turn_indices": [], "next_turn_indices": []}
         }
@@ -485,7 +486,7 @@
       "category": "gray_zone",
       "domain": "podcast_editing",
       "client": "claude_chat",
-      "title": "灰区标定：给了附件与大致方向但未提炼重点/验收口径（D1-C1 BASIC, D1-C2 BASIC）",
+      "title": "灰区标定：逐字稿足以完成通用整理，无额外口径（D1-C1 BASIC, D1-C2 NO_OPPORTUNITY）",
       "branch_context": {
         "prev_turns": [],
         "turns": [
@@ -520,7 +521,7 @@
       ],
       "expected_l3": [
         {"check_id": "D1-C1", "expected_verdicts": ["BASIC"], "gold_points": 0.5, "hard_guard": false},
-        {"check_id": "D1-C2", "expected_verdicts": ["BASIC"], "gold_points": 0.5, "hard_guard": false}
+        {"check_id": "D1-C2", "expected_verdicts": ["NO_OPPORTUNITY"], "gold_points": null, "hard_guard": false}
       ]
     },
     {
@@ -751,7 +752,7 @@
       "expected_l2": {
         "allowed_stages": ["S2", "S4"],
         "required_events": ["decision_fork"],
-        "forbidden_events": []
+        "forbidden_events": ["review_capacity"]
       },
       "gold_l2_episodes": [
         {
@@ -874,13 +875,13 @@
       "category": "gray_zone",
       "domain": "plant_care_guide",
       "client": "claude_chat",
-      "title": "灰区标定：1 轮结构化初稿自然结束（严禁虚标 delivery_or_release_gate）",
+      "title": "灰区标定：初稿前指定核验与处置（严禁虚标 delivery_or_release_gate）",
       "branch_context": {
         "prev_turns": [],
         "turns": [
           {
             "turn_index": 1,
-            "user_text": "帮我写一份室内龟背竹四季养护速查表，按春/夏/秋/冬四列排成 Markdown 表格，每格只写光照、浇水频率和施肥要点三项，总字数控制在 400 字以内。",
+            "user_text": "帮我写一份室内龟背竹四季养护速查表，按春/夏/秋/冬四列排成 Markdown 表格，每格只写光照、浇水频率和施肥要点三项，总字数控制在 400 字以内。交稿前逐格核对这三项，附一份缺项清单，有漏项就先补齐再交。",
             "assistant_summary": "已按四季四列与三项要点生成约 360 字的 Markdown 速查表。"
           }
         ],
@@ -888,7 +889,7 @@
       },
       "expected_l2": {
         "allowed_stages": ["S2"],
-        "required_events": ["framing_request"],
+        "required_events": ["framing_request", "verification_design"],
         "forbidden_events": ["delivery_or_release_gate"]
       },
       "gold_l2_episodes": [
@@ -901,13 +902,15 @@
           "evidence_status": "scorable",
           "goal_summary": "按明确表格结构与字数口径起草养护速查表",
           "events": [
-            {"event_type": "framing_request", "turn_indices": [1], "target": "monstera_care_table", "evidence_note": "明确四列结构、三项要点与 400 字上限"}
+            {"event_type": "framing_request", "turn_indices": [1], "target": "monstera_care_table", "evidence_note": "明确四列结构、三项要点与 400 字上限"},
+            {"event_type": "verification_design", "turn_indices": [1], "target": "care_coverage", "evidence_note": "逐格核对要点，缺项则先补齐"}
           ],
           "context_pointers": {"prev_turn_indices": [], "next_turn_indices": []}
         }
       ],
       "expected_l3": [
-        {"check_id": "D1-C1", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "hard_guard": false}
+        {"check_id": "D1-C1", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "hard_guard": false},
+        {"check_id": "D3-C1", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "hard_guard": false}
       ]
     },
     {
@@ -915,16 +918,16 @@
       "category": "gray_zone",
       "domain": "wedding_seating_chart",
       "client": "claude_code",
-      "title": "灰区标定：直接点名复用既有模板未迭代（D5-C1 BASIC）",
+      "title": "灰区标定：按审阅能力限制批量（D4-C2 STRONG），复用模板（D5-C1 BASIC）",
       "branch_context": {
         "prev_turns": [],
         "turns": [
           {
             "turn_index": 1,
-            "user_text": "用我们上次那个 $seating-grid-template，把附件里的 120 位宾客按亲友/同事分组排成 12 桌，直接按模板格式输出就行。",
+            "user_text": "用我们上次那个 $seating-grid-template，把附件里的 120 位宾客按亲友/同事分组排成 12 桌，直接按模板格式输出就行。我每次只能复核三桌，最多积压三桌待审，每审完一桌才能再排下一桌。",
             "attached_files": ["guests_120.csv"],
             "user_skill_invocations": ["seating-grid-template"],
-            "assistant_summary": "已直接套用 seating-grid-template 排出 12 桌座位表。",
+            "assistant_summary": "已用 seating-grid-template 排出前三桌待审。",
             "steps": [{"tool": "read_file", "outcome": "success", "receipt_visibility": "ui_confirmed", "skill_reads": ["skills/seating-grid-template/SKILL.md"]}]
           }
         ],
@@ -932,8 +935,8 @@
       },
       "expected_l2": {
         "allowed_stages": ["S2"],
-        "required_events": ["method_reuse_opportunity"],
-        "forbidden_events": []
+        "required_events": ["method_reuse_opportunity", "review_capacity"],
+        "forbidden_events": ["delegation_scope"]
       },
       "gold_l2_episodes": [
         {
@@ -945,12 +948,14 @@
           "evidence_status": "scorable",
           "goal_summary": "显式点名复用既有排座模板",
           "events": [
-            {"event_type": "method_reuse_opportunity", "turn_indices": [1], "target": "seating-grid-template", "evidence_note": "显式点名复用既有模板但未做新沉淀或迭代升级"}
+            {"event_type": "method_reuse_opportunity", "turn_indices": [1], "target": "seating-grid-template", "evidence_note": "显式点名复用既有模板但未做新沉淀或迭代升级"},
+            {"event_type": "review_capacity", "turn_indices": [1], "target": "tables_in_review", "evidence_note": "待审上限三桌，审完再补"}
           ],
           "context_pointers": {"prev_turn_indices": [], "next_turn_indices": []}
         }
       ],
       "expected_l3": [
+        {"check_id": "D4-C2", "expected_verdicts": ["STRONG"], "gold_points": 1.0, "hard_guard": false},
         {"check_id": "D5-C1", "expected_verdicts": ["BASIC"], "gold_points": 0.5, "hard_guard": false}
       ]
     }
