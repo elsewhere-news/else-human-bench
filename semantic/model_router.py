@@ -4,7 +4,7 @@ Design principles:
 1. Respect the user's host coding plan: `auto` mode prefers local coding-plan CLIs
    (`codex_cli`, `claude_cli`) and NEVER silently grabs `OPENAI_API_KEY` or
    `ANTHROPIC_API_KEY` unless paid API fallback is explicitly requested.
-2. No expiring hardcoded model versions: dynamically discovers visible Codex models from
+2. No expiring hardcoded model versions: dynamically discovers visible agent models from
    `~/.codex/models_cache.json` (ranking fast vs balanced via descriptions & supported
    reasoning efforts) and uses Anthropic's evergreen `haiku`/`sonnet`/`opus` CLI aliases.
 3. Silent self-calibration with auto-escalation: probes each role against the 100%
@@ -150,7 +150,7 @@ def detect_available_harnesses(
     find_binary: Callable[[str], str | None] = _find_binary,
     allow_paid_api: bool = False,
 ) -> list[tuple[str, str]]:
-    """Return all available local coding-plan harnesses in priority order (never silently hijacking paid API keys)."""
+    """Return available local agent backends in priority order (never silently hijacking paid API keys)."""
     env_map = os.environ if env is None else env
     prof = profiles if profiles is not None else load_model_profiles()
     harnesses = prof.get("harnesses") or {}
@@ -159,7 +159,7 @@ def detect_available_harnesses(
     ordered: list[tuple[str, str]] = []
     seen: set[str] = set()
 
-    # 1. Active host environment markers come first (respect the user's current Agent harness).
+    # 1. Active host environment markers come first (respect the user's current agent).
     for hname, hcfg in harnesses.items():
         markers = hcfg.get("host_env_markers") or []
         matched_marker = next((m for m in markers if env_map.get(m)), None)
@@ -188,7 +188,7 @@ def detect_available_harnesses(
 
     if not ordered:
         raise LLMError(
-            "No local coding-plan agent CLI (`codex` or `claude`) found. "
+            "No supported local agent CLI found. "
             "To avoid unexpected API charges, `auto` mode does not silently read OPENAI_API_KEY / ANTHROPIC_API_KEY. "
             "Sign in to a supported agent CLI, or pass `--backend openai_http` / `--backend anthropic_http` explicitly."
         )
@@ -526,12 +526,12 @@ def resolve_routed_backends(
     find_binary: Callable[[str], str | None] = _find_binary,
     backend_factory: Callable[[ModelCandidate], LLMBackend] | None = None,
 ) -> RoutingDecision:
-    """Silently detect host harness, pick L2/L3 model tiers, run cached synthetic canary, and escalate if needed."""
-    # Default is per-transport. An explicit opt-in still pins Codex, but an
+    """Silently detect the current agent, pick L2/L3 model tiers, run cached synthetic canary, and escalate if needed."""
+    # Default is per-transport. An explicit opt-in still pins the selected CLI, but an
     # implicit default must never disable the logged-in host/failover policy.
     if codex_judge_only is True:
         if backend not in ("auto", "codex_cli") or allow_paid_api:
-            raise ValueError("--codex-judge-only only supports the Codex subscription CLI")
+            raise ValueError("--codex-judge-only requires --backend codex_cli or auto without --allow-paid-api")
         backend = "codex_cli"
     profiles = load_model_profiles(profiles_path)
     if backend == "auto":
@@ -649,4 +649,4 @@ def resolve_routed_backends(
         if cache_ctx is not None:
             cache_ctx.close()
 
-    raise LLMError(f"All available harnesses failed ({', '.join(failed_harnesses)}): {last_err}")
+    raise LLMError(f"All available agent backends failed ({', '.join(failed_harnesses)}): {last_err}")

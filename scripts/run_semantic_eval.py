@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="Explicit model identifier for both L2 and L3 (overrides auto-routing)")
     parser.add_argument(
         "--codex-judge-only", action=argparse.BooleanOptionalAction, default=None,
-        help="Use short evaluation instructions with shell and search disabled (default on Codex). "
+        help="Use short evaluation instructions with shell and search disabled (default for --backend codex_cli). "
              "Use --no-codex-judge-only to compare with the standard profile.",
     )
     parser.add_argument("--l2-model", help="Explicit model identifier for L2 segmentation only")
@@ -137,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     exec_mode = "explicit_api" if decision.host_harness in ("openai_http", "anthropic_http") else "local_cli"
     routing_meta["execution_mode"] = exec_mode
     print(
-        f"[router] host={decision.host_harness} ({decision.detection_reason}) | "
+        f"[router] mode={exec_mode} | "
         f"L2={routing_meta['l2_model']} | L3={routing_meta['l3_model']} | "
         f"calibration={decision.calibration_status}",
         flush=True,

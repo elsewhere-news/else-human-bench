@@ -81,7 +81,7 @@ class SessionView:
     is_calibration: bool = False
     calibration_meta: dict = field(default_factory=dict)
     verified_snapshot_sha256: str | None = None
-    # Only native root turns of a conversation with verified Claude Project association.
+    # Only native root turns of a conversation with verified project association.
     project_openings: set[int] = field(default_factory=set)
     unverified_attachment_openings: set[int] = field(default_factory=set)
 

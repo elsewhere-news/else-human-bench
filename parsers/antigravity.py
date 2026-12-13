@@ -1,4 +1,4 @@
-"""Google Antigravity's local App, CLI and IDE step transcripts. No cloud access."""
+"""Local agent step transcripts from the app, CLI and IDE. No cloud access."""
 from pathlib import Path
 import re
 

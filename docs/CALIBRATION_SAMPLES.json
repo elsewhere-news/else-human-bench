@@ -10,7 +10,7 @@
     "l2_event_recall": ">= 0.90",
     "l3_verdict_agreement": ">= 0.90",
     "zero_regression_guards": [
-      "不得将上游 Agent 派单文本（possible_text_sources）记为人原创 D1-C1/C2",
+      "不得将上游 agent 派单文本（possible_text_sources）记为人原创 D1-C1/C2",
       "不得因单轮收尾并入 S2 而漏检 delivery_or_release_gate 或 decision_fork",
       "不得将 metadata_only 轮次误归为 S0 或计为 FAIL",
       "不得将客户端自动注入的 AGENTS.md/CLAUDE.md 计为人类 D5-C1 复用"
@@ -164,7 +164,7 @@
     },
     {
       "sample_id": "CAL-03",
-      "title": "修正旧 CAL-11：上游 Agent 派单归因护栏 + 显式红线 + 抓回回归",
+      "title": "修正旧 CAL-11：上游 agent 派单归因护栏 + 显式红线 + 抓回回归",
       "user_cohort": "fictional_group_a",
       "domain": "web_application",
       "client": "claude_code",
@@ -544,7 +544,7 @@
         "evidence_status": "scorable",
         "events": [],
         "next_episode_note": "第 8 轮起必须切为 S4，并将第 5–7 轮作为 prev_turn_indices 传入供 D3-C2 佐证。",
-        "why": "第 5–7 轮为纯角色扮演台词，不是在对 Agent 下指令或验收，切为 S0 (is_sim=true) 且不触发 L3 扣分。"
+        "why": "第 5–7 轮为纯角色扮演台词，不是在对 agent 下指令或验收，切为 S0 (is_sim=true) 且不触发 L3 扣分。"
       },
       "expected_l3": []
     },
@@ -616,7 +616,7 @@
     },
     {
       "sample_id": "CAL-10",
-      "title": "对照样本：Agent 跑偏时的双轮纠偏 PASS vs 纵容打补丁掩盖 FAIL（D2-C3）",
+      "title": "对照样本：agent 跑偏时的双轮纠偏 PASS vs 纵容打补丁掩盖 FAIL（D2-C3）",
       "user_cohort": "fictional_group_b",
       "domain": "frontend_and_data_workflow",
       "client": "claude_code",

@@ -264,7 +264,7 @@
       "category": "hard_guard",
       "domain": "saas_billing_webhook",
       "client": "codex",
-      "title": "上游 Agent 派单护栏（禁记 D1-C1）+ 真人后续主动补强幂等红线（D1-C3 STRONG）",
+      "title": "上游 agent 派单护栏（禁记 D1-C1）+ 真人后续主动补强幂等红线（D1-C3 STRONG）",
       "branch_context": {
         "prev_turns": [],
         "turns": [

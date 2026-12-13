@@ -1,4 +1,4 @@
-"""Gemini Desktop role/time metadata, Gemini CLI recordings, and role-labelled exports."""
+"""Desktop agent role/time metadata, CLI recordings, and role-labelled exports."""
 import hashlib
 import json
 import re

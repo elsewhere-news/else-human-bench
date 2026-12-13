@@ -1,4 +1,4 @@
-"""Read the QwenWorkCN collaboration SDK's version-1, account-bound IM projection."""
+"""Read the desktop collaboration SDK's version-1, account-bound IM projection."""
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone

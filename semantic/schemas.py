@@ -99,7 +99,7 @@ VERDICT_POINTS = {"STRONG": 1.0, "BASIC": 0.5, "FAIL": 0.0}
 ALL_VERDICTS = ("STRONG", "BASIC", "FAIL", "EXCLUDED_MODEL_ONLY", "NO_OPPORTUNITY")
 EXCLUDED_ATTRIBUTIONS = {"model_only_uncredited", "upstream_agent_prompt_excluded"}
 
-# Strict JSON Schemas compatible with OpenAI/Codex --output-schema and Claude --json-schema.
+# Strict JSON Schemas for the --output-schema and --json-schema CLI protocols.
 L2_RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {

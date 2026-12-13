@@ -317,7 +317,7 @@ def _original_usage(candidates):
 
 
 def _message_ownership(sessions, best, audit):
-    """Charge each native Claude message once, including observed prefixes without a user owner."""
+    """Charge each native streaming message once, including observed prefixes without a user owner."""
     owners = {}
     for session in sessions:
         for turn in session["turns"]:

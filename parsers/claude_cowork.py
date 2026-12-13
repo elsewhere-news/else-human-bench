@@ -1,4 +1,4 @@
-"""Cowork stores a native transcript, SDK audit stream, and desktop metadata for a conversation."""
+"""The desktop agent stores a native transcript, SDK audit stream, and desktop metadata for a conversation."""
 import json
 from pathlib import Path
 

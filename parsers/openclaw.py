@@ -1,4 +1,4 @@
-"""OpenClaw/Pi conversation journal, including rotated .jsonl.reset and .deleted files."""
+"""Tree-structured agent conversation journal, including rotated .jsonl.reset and .deleted files."""
 import json
 import re
 from collections import Counter, defaultdict
@@ -295,7 +295,7 @@ def _read(path, audit, *, label=None, indexed=None):
                 if cid and cid in calls:
                     continue
                 name=b.get("name") or "unknown"
-                # OpenClaw exec is a shell call; Codex's unrelated 'exec' is a JS transport.
+                # Here 'exec' runs a shell command. Other agents can use it as a JS transport.
                 step=make_step("exec_command" if name=="exec" else name,b.get("arguments") or {},ts,cwd,cid)
                 step.update(tool_name=name,start_observed=bool(ts),source_locator={"path":str(path),"id":rid},
                             native_run_source_session_id=sid,source_message_id=rid)

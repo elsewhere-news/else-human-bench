@@ -1,4 +1,4 @@
-"""Kimi Code wire 1.4/1.5. Only the main agent's origin-tagged, delivered inputs create turns."""
+"""Queue-based agent wire 1.4/1.5. Only the main agent's origin-tagged, delivered inputs create turns."""
 from collections import deque
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ from .common import finish_step, make_step, make_turn, usage
 
 
 def _native_id(value):
-    # Kimi writes integers on UI messages and their string equivalents on loop events.
+    # The agent writes integers on UI messages and their string equivalents on loop events.
     return str(value) if type(value) in (str,int) else None
 
 

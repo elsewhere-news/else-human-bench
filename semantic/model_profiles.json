@@ -68,14 +68,14 @@
           {
             "model": null,
             "effort": "low",
-            "note": "Codex CLI default model at low effort"
+            "note": "Default agent CLI model at low effort"
           }
         ],
         "balanced_judge": [
           {
             "model": null,
             "effort": "low",
-            "note": "Codex CLI default model at low effort"
+            "note": "Default agent CLI model at low effort"
           }
         ]
       }

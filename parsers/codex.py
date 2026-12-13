@@ -1,4 +1,4 @@
-"""Decode Codex rollouts and the read-only desktop projection of compacted history."""
+"""Decode agent rollouts and the read-only desktop projection of compacted history."""
 from __future__ import annotations
 
 import io
@@ -135,7 +135,7 @@ def _meta(path):
 
 def _strip_auto_prefix(s):
     # Some versions concatenate an auto-loaded block, environment, and user
-    # request in one text item. Remove only leading, bounded harness blocks.
+    # request in one text item. Remove only leading, bounded agent blocks.
     while True:
         if _AGENT_FILE.match(s):
             pos = s.find('</INSTRUCTIONS>')
@@ -397,7 +397,7 @@ def _native_step(it, kind, ts, cwd):
 
 
 def _counts(val):
-    """Codex input includes cached input. Reasoning is already included in output."""
+    """Reported input includes cached input. Reasoning is already included in output."""
     if not isinstance(val, dict) or not isinstance(val.get('total_tokens'), int):
         return None
     total = val['total_tokens']
@@ -672,7 +672,7 @@ class _Conversation:
 
     def build(self):
         # The wire, UI echo and projected item are separate protocol observations.
-        # Reconcile them one-to-one within the same native turn. Codex wire
+        # Reconcile them one-to-one within the same native turn. The wire
         # renderings can wrap the typed text with separate image/caption blocks.
         groups = defaultdict(lambda: [[], [], []])
         for index,(n,kind,val,ts,_) in enumerate(self.events):

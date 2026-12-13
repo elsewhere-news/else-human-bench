@@ -1,7 +1,6 @@
-# M 层（宏观物理画像层）工程规范
+# 历史归档 · M 层早期工程规范
 
-> 本文档定义 **M1–M5 全部纯程序化遥测指标的精确计算口径**和底层与对外展示的映射关系。
-> 铁律：**M 层全程 100% 确定性代码，零 LLM 调用。**
+> 下文保留早期的固定时间窗口、实质会话分母和费用估算方法，仅供追溯。现行窗口按本机可读记录与运行参数确定，各指标按相应证据取数。详见[现行 L1 与 M 设计](L1_REVISION_PLAN.md)和[顶层设计](00_PROJECT_DESIGN.md)。
 
 ---
 
@@ -9,9 +8,9 @@
 
 - **默认时间窗口**：`2026-01-01T00:00:00` 至 `2026-12-31T23:59:59`（支持 CLI 参数配置）。
 - **核心数据源路径（macOS 默认发现）**：
-  - Codex：`~/.codex/sessions`、`~/.codex/archived_sessions`、`~/.codex/state_5.sqlite`、`~/.codex/thread_history_1.sqlite`（必须 `mode=ro&immutable=1`）
-  - Claude Code：`~/.claude/projects/**/*.jsonl`（排除子代理文件，按 `message.id` 去重 usage）
-  - Kimi Code：`~/.kimi-code/sessions/**`
+  - agent 的会话分卷与索引位于 `~/.codex/sessions`、`~/.codex/archived_sessions`、`~/.codex/state_5.sqlite`、`~/.codex/thread_history_1.sqlite`（必须 `mode=ro&immutable=1`）
+  - agent 的项目转录位于 `~/.claude/projects/**/*.jsonl`（排除子 agent 文件，按 `message.id` 去重 usage）
+  - agent 的 wire 记录位于 `~/.kimi-code/sessions/**`
 - **两层分母口径（关键）**：
   1. **`all_human_sessions`（全部真实人类会话）**：经 L1 剔除机器后台、重复副本、空消息/系统崩断后的全部真实人类会话（**包含单轮会话**）。用于统计总盘子与 M1 四档轮数分布。
   2. **`substantive_sessions`（实质干活会话）**：满足以下任一条件即纳入——（a）`human_turn_count >= 2` 且有实质工具调用；或（b）`human_turn_count == 1` 且自主执行 `>= 3` 次工具调用或发生真实文件写入。用于计算自主步数杠杆、项目广度、并发质量与复用率，防止纯问答稀释均值。
@@ -33,10 +32,10 @@
     - `turn_6_20`：6–20 轮（复杂多阶段协作或迭代排错）
     - `turn_21_plus`：21 轮及以上（超长程项目级会话）
 - **`token_usage` 与 `equivalent_compute_usd`（等价算力估算）**：
-  - 分客户端与总量分别统计：`total_tokens`、以及可观测到的 `input` / `cache_read` / `cache_write` / `output` 精确分项与占比。
+  - 按 agent 分项统计，并报告合计：`total_tokens`、以及可观测到的 `input` / `cache_read` / `cache_write` / `output` 精确分项与占比。
   - **换算透明度**：
-    - 有精确分项的客户端（如 Claude Code 去重后）：按统一参考公开单价表计算（如 Opus 参考价 `$15 / $1.5 / $18.75 / $75` per 1M tokens，价格表抽离为独立配置文件，方便更新）。
-    - 仅暴露聚合总量的客户端（如 Codex 仅见 aggregate tokens）：明确标记 `is_estimated: true`，按可配置的行业缓存拆分代理比例（默认 `90% cache / 8% input / 2% output`）估算，并在输出 JSON 中显式记录估算假设。
+    - 有精确分项的 agent（如按 `message.id` 去重的流式记录）：按统一参考公开单价表计算（如 Opus 参考价 `$15 / $1.5 / $18.75 / $75` per 1M tokens，价格表抽离为独立配置文件，方便更新）。
+    - 仅提供汇总用量的 agent（如仅有 aggregate tokens 的记录）：明确标记 `is_estimated: true`，按可配置的行业缓存拆分代理比例（默认 `90% cache / 8% input / 2% output`）估算，并在输出 JSON 中显式记录估算假设。
 - **`total_successful_steps`**：全部有效会话中成功的原子工具调用总次数。
 
 ### M2：异步委托杠杆
@@ -57,7 +56,7 @@
   - `config_scripts`（`.json`, `.yaml`, `.toml`, `.sh`, `Dockerfile`, `.env*` 等）
   - `data_tables`（`.csv`, `.xlsx`, `.parquet` 等）
   - `media_design`（图片、音视频、设计稿资产等）
-  - （**明确排除**：不再统计“工具族多样性”，该项已判定为客户端 Harness 噪音。）
+  - （**明确排除**：不再统计“工具族多样性”，该项受 agent 的工具配置影响。）
 
 ### M4：并发与注意力带宽
 - **交错并发判定规则**：在时间轴上，若会话 A 发生交互后，**30 分钟内**切换到另一独立会话 B 交互，随后再切回 A（`A → B → A`），则 A、B 均记为参与交错并发。
@@ -75,7 +74,7 @@
 2. **`skill_and_script_reuse`（自定义 Skill 与本地脚本复用率）**：
    - 统计 `substantive_sessions` 中显式触发自定义 Skill、斜杠命令或本地复用脚本的会话占比，以及 Top 复用清单与各自重复调用次数（区分“写完吃灰”与“高频复用”）。
 3. **`cross_session_handoff_ratio`（跨会话显式接力率）**：
-   - 统计新会话前 2 轮中，显式引用前序 `session_id`/会话名、读取其他客户端会话日志、或主动读取项目交接进度文档（如 `README.md`/`STATUS.md`/交接摘要）的次数与占比（排除限流中断后的被迫续跑）。
+   - 统计新会话前 2 轮中，显式引用前序 `session_id`/会话名、读取其他 agent 会话日志、或主动读取项目交接进度文档（如 `README.md`/`STATUS.md`/交接摘要）的次数与占比（排除限流中断后的被迫续跑）。
 4. **`codify_to_reuse_conversion`（沉淀→复用闭环率）**：
    - 纯时间戳集合交集：记会话 `T` 中新建或修改过的资产文件路径集合为 `A`，检查时间晚于 `T` 的其他独立会话中，集合 `A` 内有多少比例的文件被再次实际读取或调用（排除系统自动注入）。
 
@@ -97,4 +96,4 @@
 Phase 1 **不要实现 S 层评测逻辑**，但 L1 产出的 `CanonicalSession` 缓存必须完整保留以下信息，以便 Phase 2 直接接入：
 - 每轮完整人类原文 `user_text`、图片数量 `image_count`、附件路径 `attached_files[]`；
 - 每轮 AI 回复文本（或前 2000 字）与每步工具调用摘要；
-- 精确时间戳与客户端/模型标识。
+- 精确时间戳与 agent 与模型标识。

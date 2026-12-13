@@ -4,6 +4,17 @@ from decimal import Decimal, ROUND_HALF_EVEN
 from .inputs import CODEX_SOURCE_LABELS
 
 
+def agent_labels(clients, extra=()):
+    """Stable display names within a snapshot, independent of scores and sampling."""
+    active = sorted(set(clients))
+    additional = sorted(set(extra).difference(active))
+    labels = {key: "agent" if len(active) == 1 else f"agent {i}"
+              for i, key in enumerate(active, start=1)}
+    for i, key in enumerate(additional, start=len(active) + 1):
+        labels[key] = "agent" if len(active) + len(additional) == 1 else f"agent {i}"
+    return labels
+
+
 def _check(name, observed, expected):
     return {"name":name, "observed":observed, "expected":expected, "passed":observed == expected}
 
@@ -12,10 +23,10 @@ def verify_l1(sessions, audit):
     events = [t["event_id"] for s in sessions for t in s["turns"]]
     context_ids = set(events) | {t["event_id"] for s in sessions for t in s.get("context_only_turns", [])}
     return [
-        _check("每个客户端内的会话 ID 唯一", len({(s["client"], s["session_id"]) for s in sessions}), len(sessions)),
+        _check("每个 agent 来源内的会话 ID 唯一", len({(s["client"], s["session_id"]) for s in sessions}), len(sessions)),
         _check("去重前的人类轮次 = 保留轮次 + 共享轮次", audit["candidate_human_turns_in_window"],
                len(events) + sum(d["shared_turns_in_window"] for d in audit["dedup_decisions"])),
-        _check("Claude 独立用量消息 = 已归属 + 无法归属",
+        _check("去重后的用量消息 = 已归属 + 无法归属",
                audit["claude_usage_ids_owned"] + audit["claude_usage_ids_without_retained_owner"],
                audit["claude_usage_ids_before_fork_dedup"]),
         _check("每个统计主体有唯一事件 ID", len(set(events)), len(events)),
@@ -34,7 +45,7 @@ def verify(sessions, audit, raw):
     totals = m1["session_counts"]
     all_n = totals["all_human_sessions_count"]
     equal("四档会话数之和 = 全部人类会话数", sum(v["count"] for v in m1["session_depth_distribution"].values()), all_n)
-    equal("各客户端人类会话数之和 = 统一会话条数",
+    equal("各来源人类会话数之和 = 统一会话条数",
           sum(v["all_human_sessions_count"] for v in totals["by_client"].values()), len(sessions))
     singles = [s for s in sessions if len(s["turns"]) == 1]
     equal("全部单轮会话进入一轮档", m1["session_depth_distribution"]["turn_1"]["count"], len(singles))
@@ -47,7 +58,7 @@ def verify(sessions, audit, raw):
     tokens = m1["token_usage"]
     total = tokens["total"]["total_tokens"]
     observed = [r["total_tokens"] for r in tokens["by_client"].values() if r["total_tokens"] is not None]
-    equal("各已观测客户端 token 之和 = 已观测总量", sum(observed) if observed else None, total)
+    equal("各已观测来源 token 之和 = 已观测总量", sum(observed) if observed else None, total)
     measured = tokens["coverage"]
     equal("每个会话的用量覆盖状态可核对", measured["sessions_with_observed_usage"] + measured["sessions_without_observed_usage"], all_n)
     priced = tokens["total"]["priced_tokens"]
@@ -59,12 +70,13 @@ def verify(sessions, audit, raw):
     cost = sum((Decimal(line["usd_per_token"]) * line["native_tokens"] for line in charges), Decimal(0))
     amount = float(cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)) if priced or total == 0 else None
     equal("各模型用量乘对应单价可复算估算小计", m1["priced_subtotal_usd"], amount)
-    equal("客户端金额按未舍入值汇总后等于模型明细总值",
+    equal("各来源金额按未舍入值汇总后等于模型明细总值",
           str(sum((Decimal(r["usd_before_rounding"] or 0) for r in tokens["by_client"].values()), Decimal(0)).normalize()),
           str(cost.normalize()))
+    labels = agent_labels(totals["by_client"], tokens["by_client"])
     for client, r in sorted(tokens["by_client"].items()):
         if r["total_tokens"] is not None:
-            equal(client+" 的精确分项加未拆分用量 = 客户端总量",
+            equal(labels[client]+" 的精确分项加未拆分用量 = 来源总量",
                   sum((r["exact_split_tokens"] or {}).values()) + r["aggregate_only_tokens"], r["total_tokens"])
     equal("执行轮含全部真人会话中的执行类调用",
           m2["tool_active_turns"], sum(any(is_execution(step) for step in t["steps"]) for s in sessions for t in s["turns"]))
@@ -130,14 +142,15 @@ def markdown(checks, raw, coverage):
             return str(v) if v is not None else "无观测"
         lines.append(f'| {c["name"]} | {display(c["observed"])} | {display(c["expected"])} | {"通过" if c["passed"] else "未通过"} |')
     counts = m1["session_counts"]
+    labels = agent_labels(counts["by_client"])
     span = " 至 ".join(m1["active_span"]) or "无记录"
     lines += ["", "## 本次观测", "", f'人类交互覆盖 {span}。活跃 {m1["active_days"]} 天。'
               f'已确认有工具调用的会话有 {m1["tool_use"]["sessions_with_calls"]} 个；'
               f'{m1["tool_use"]["sessions_unknown"]} 个会话无法判断是否有调用。',
-              "", "| 客户端 | 全部人类会话 | 原生 token | 已定价部分（美元） |","|---|---:|---:|---:|"]
+              "", "| 来源 | 全部人类会话 | 原生 token | 已定价部分（美元） |","|---|---:|---:|---:|"]
     for client,c in counts["by_client"].items():
         u = m1["token_usage"]["by_client"][client]
-        lines.append(f'| {client} | {c["all_human_sessions_count"]} | {val(u["total_tokens"])} | {val(u["priced_subtotal_usd"])} |')
+        lines.append(f'| {labels[client]} | {c["all_human_sessions_count"]} | {val(u["total_tokens"])} | {val(u["priced_subtotal_usd"])} |')
     token_usage = m1["token_usage"]
     catalog = token_usage["pricing_catalog"]
     retrieval = catalog.get("retrieval", {})
@@ -163,7 +176,7 @@ def markdown(checks, raw, coverage):
         # Model identifiers are supplied by logs, so keep arbitrary names inside a table cell.
         label = str(row["label"]).replace("|", "&#124;").replace("\n", " ")
         amount = "—" if row["priced_subtotal_usd"] is None else f'{row["priced_subtotal_usd"]:,.2f}'
-        clients = "、".join(sorted(row["by_client"])).replace("|", "&#124;").replace("\n", " ")
+        clients = "、".join(labels[k] for k in sorted(row["by_client"]))
         lines.append(f'| {label} | {clients} | {row["native_tokens"]:,} | {row["unpriced_tokens"]:,} | {amount} |')
     from metrics.usage import UNPRICED_REASON_LABELS
     if totals["unpriced_tokens"]:
@@ -187,7 +200,7 @@ def markdown(checks, raw, coverage):
         for name, row in [*runs["by_client"].items(), ("合计",runs["total"])]:
             exact = row["exact"]
             avg = exact["mean_observed_steps_per_input"]
-            lines.append(f'| {name} | {exact["runs"]} | {exact["human_inputs"]} | {exact["observed_steps"]} | '
+            lines.append(f'| {labels.get(name, name)} | {exact["runs"]} | {exact["human_inputs"]} | {exact["observed_steps"]} | '
                          f'{val(round(avg, 2) if avg is not None else None)} | {val(exact["median_observed_steps_per_run"])} | '
                          f'{val(exact["max_observed_steps_per_run"])} | {row["confirmed_zero"]["runs"]} | '
                          f'{row["positive_lower_bound"]["runs"]} | {row["unknown"]["runs"]} |')
@@ -229,8 +242,10 @@ def source_report(coverage, native_runs=None):
     lines = ["# else human bench · 本机记录覆盖", "",
              "按数据实际保存的位置和格式查找会话。下表基于每条记录可确认的时间与归属；同一会话的多个本地副本先去重。", "",
              "| 来源 | 窗口内人类会话 | 全部发言在窗口外 | 缺少时间 | 归属待确认 |", "|---|---:|---:|---:|---:|"]
-    for client in sorted(dated.keys() | outside.keys() | undated.keys() | private.keys()):
-        lines.append(f"| {client} | {dated.get(client,0)} | {outside.get(client,0)} | {undated.get(client,0)} | {private.get(client,0)} |")
+    all_sources = dated.keys() | outside.keys() | undated.keys() | private.keys()
+    labels = agent_labels(dated, all_sources)
+    for client in sorted(all_sources):
+        lines.append(f"| {labels[client]} | {dated.get(client,0)} | {outside.get(client,0)} | {undated.get(client,0)} | {private.get(client,0)} |")
     if native_runs:
         lines += ["", "## 各来源的运行计步证据", "",
                   "| 来源 | 真人输入 | 可辨运行 | 完整计步 | 仅有步数下限 | 无执行记录且步数未知 | 截断运行 | 已归运行的执行步 |",
@@ -238,7 +253,7 @@ def source_report(coverage, native_runs=None):
         for client, counts in sorted(native_runs["coverage"]["by_client"].items()):
             row = native_runs["by_client"][client]
             clipped = counts["window_partial_runs"] + counts.get("dedup_partial_runs", 0)
-            lines.append(f'| {client} | {counts["human_inputs"]} | {counts["human_runs"]} | '
+            lines.append(f'| {labels[client]} | {counts["human_inputs"]} | {counts["human_runs"]} | '
                          f'{row["exact"]["runs"]} | {row["positive_lower_bound"]["runs"]} | {row["unknown"]["runs"]} | '
                          f'{clipped} | {row["observed_steps"]} |')
     lines.extend(["", "## 可观测边界", "",
@@ -250,7 +265,7 @@ def source_report(coverage, native_runs=None):
         unknown = sum(n for k,n in codex_sources.items() if k not in CODEX_SOURCE_LABELS)
         if unknown:
             counts.append(f"{unknown} 场缺少存储来源标记")
-        lines.append("- 窗口内保留的 Codex 会话中，" + "，".join(counts) + "。")
+        lines.append("- 窗口内通过原始日志或 SQLite 读取的 agent 会话中，" + "，".join(counts) + "。")
     errors = Counter()
     for formats in coverage.get("codex",{}).get("rollout_read_errors",{}).values():
         for reasons in formats.values():
@@ -260,20 +275,20 @@ def source_report(coverage, native_runs=None):
                  "invalid_compressed_data":"压缩数据无效", "decoder_process_failed":"解码进程未成功完成",
                  "file_not_found":"未找到源文件", "invalid_json":"JSON 格式无效", "io_error":"其他读取错误"}
         details = [f"{names.get(k,k)} {n} 次" for k,n in sorted(errors.items())]
-        lines.append("- Codex 原始日志读取告警按尝试次数统计，" + "、".join(details) +
+        lines.append("- agent 原始日志读取告警按尝试次数统计，" + "、".join(details) +
                      "。同一文件的文件头和正文可分别产生告警。")
     gemini = coverage.get("gemini",{}).get("desktop_index_only_sessions",0)
     if gemini:
-        lines.append(f"- Gemini 桌面端另有 {gemini} 条会话索引，未找到对应的人类发言。")
+        lines.append(f"- 桌面 agent 另有 {gemini} 条会话索引，未找到对应的人类发言。")
     code = coverage.get("claude_cowork",{}).get("code_index_no_visible_body",0)
     if code:
-        lines.append(f"- Claude 桌面端的 Code 索引中，有 {code} 条没有找到本机对应的正文。")
+        lines.append(f"- 桌面 agent 的编程会话索引中，有 {code} 条没有找到本机对应的正文。")
     gpt = coverage.get("claude_chat",{}).get("chatgpt_index_ids_without_cached_body",0)
     if gpt:
-        lines.append(f"- ChatGPT 的本地索引中另有 {gpt} 个会话 ID，缓存未提供对应的消息正文。")
+        lines.append(f"- 网页对话的本地索引中另有 {gpt} 个会话 ID，缓存未提供对应的消息正文。")
     for value in coverage.get("desktop_sources",{}).get("other_local_stores",{}).values():
         if isinstance(value,dict) and value.get("status") == "encrypted_or_unknown_database":
-            lines.append(f"- {value['client']} 的本地数据库为密文或未识别格式。")
+            lines.append(f"- {labels.get(value['client'], 'agent')} 的本地数据库为密文或未识别格式。")
     scan = coverage["discovery"]
     lines.extend(["", "## 发现记录", "",
                   f"原生解析之外，检查了 {scan['files_probed']} 个候选文件。{scan['unresolved_candidates']} 个候选路径未识别出可归属的会话，可能是索引、应用状态或同名普通文件。这个数字不能折算成遗漏的会话数。",

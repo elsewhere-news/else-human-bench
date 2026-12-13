@@ -162,7 +162,7 @@ def subscription_cli_ready(harness: str, *, find_binary=None, run=None, strict=F
     except (OSError, subprocess.TimeoutExpired):
         return unknown()
     if harness == "codex_cli":
-        # Codex versions may write the status line to stderr.
+        # Some agent versions write the status line to stderr.
         lines = {line.strip().casefold() for line in (proc.stdout + "\n" + proc.stderr).splitlines()}
         if not proc.returncode and "logged in using chatgpt" in lines:
             return True
@@ -737,7 +737,7 @@ class ClaudeCLIBackend(_ModelTransport):
                 envelope = _extract_json_object(proc.stdout)
             except (ValueError, LLMError):
                 if not proc.returncode:
-                    raise _InvalidReply("Malformed Claude CLI response.") from None
+                    raise _InvalidReply("Malformed agent CLI response.") from None
                 envelope = {}
             usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
             if proc.returncode or envelope.get("is_error"):
@@ -976,7 +976,7 @@ def create_backend(
                 timeout_seconds=timeout_seconds,
             )
     raise LLMError(
-        "No verified local subscription CLI (`codex` or `claude`) found. "
+        "No local agent CLI with a verified subscription found. "
         "To avoid unexpected API charges, `auto` mode does not silently read OPENAI_API_KEY / ANTHROPIC_API_KEY. "
-        "Sign in to `codex` / `claude` CLI, or pass `--backend openai_http` / `--backend anthropic_http` explicitly."
+        "Sign in to a supported agent CLI, or pass `--backend openai_http` / `--backend anthropic_http` explicitly."
     )

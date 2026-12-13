@@ -1,4 +1,4 @@
-"""QwenWork CN desktop UI, Flash engine DB and legacy project transcripts."""
+"""Desktop agent UI, Flash engine DB and legacy project transcripts."""
 from collections import defaultdict
 import json
 import os

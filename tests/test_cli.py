@@ -29,6 +29,13 @@ class RunCli(unittest.TestCase):
             self.assertIn(str(card.resolve()),run.stdout.decode())
             self.assertEqual(json.loads(card.read_bytes())["使用规模"]["与助手的会话数"],1)
 
+    def test_source_display_names_do_not_change_when_other_records_are_outside_the_window(self):
+        from pipeline.validate import agent_labels
+        inside = ["codex", "claude_code"]
+        labels = agent_labels(inside, {"antigravity_app", "codex"})
+        self.assertEqual(labels, {"claude_code": "agent 1", "codex": "agent 2", "antigravity_app": "agent 3"})
+        self.assertEqual(agent_labels(inside[::-1]), {k: labels[k] for k in inside})
+
     def test_source_report_distinguishes_session_sources_from_failed_read_attempts(self):
         from pipeline.validate import source_report
         coverage = {
@@ -42,6 +49,9 @@ class RunCli(unittest.TestCase):
             "discovery":{"files_probed":0,"unresolved_candidates":0}}
         text = source_report(coverage)
         self.assertIn("1 场直接读取原始日志，3 场从 SQLite 历史投影读取",text)
+        self.assertIn("agent 会话", text)
+        self.assertNotIn("codex", text.lower())
+        self.assertIn("| agent | 4 |", text)
         self.assertIn("缺少 zstd 解码器 5 次",text)
         self.assertIn("其他读取错误 1 次",text)
 

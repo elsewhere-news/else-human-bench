@@ -1,4 +1,4 @@
-"""Tencent WorkBuddy desktop task journals. The sessions DB supplies metadata only."""
+"""Desktop agent task journals. The sessions DB supplies metadata only."""
 import json
 import os
 import re
@@ -22,7 +22,7 @@ def _dict(obj):
 
 
 def _stamp(value):
-    # WorkBuddy's native numeric timestamp is in milliseconds, including small
+    # The native numeric timestamp is in milliseconds, including small
     # epoch values in exported protocol fixtures.
     if type(value) in (int, float):
         try:
