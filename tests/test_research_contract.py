@@ -81,6 +81,59 @@ class ResearchContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Inconsistent execution counts"):
             validate_research_submission(record)
 
+    def test_v7_checks_two_caps_against_selection_before_execution(self):
+        record = read_sample("supervision")
+        record["submission_meta"]["bench_versions"]["sampling_design_version"] = 7
+        sampling = record["capability_profile"]["coverage"]["sampling"]
+        episodes = sampling["episodes"]
+        with self.assertRaisesRegex(ValueError, r"sampling\.max_sessions$"):
+            validate_research_submission(record)
+        sampling.update(max_sessions=260, total_scorable_sessions=300, sampled_sessions=260)
+        episodes.update(total_episodes=500, eligible_episodes=500, selected_episodes=435, limit=435)
+        coverage = record["capability_profile"]["coverage"]
+        sampling["total_snapshot_sessions"] = 320
+        # The fixture has 72 completed units. Use coverage above the execution gate.
+        sampling.update(completed_sessions=250)
+        coverage.update(sessions_evaluated=250)
+        episodes.update(completed_episodes=420)
+        coverage["execution"].update(l2_requested_sessions=260, l2_completed_sessions=250,
+                                     l3_selected_episodes=435, l3_completed_episodes=420)
+        validate_research_submission(record)
+        for target, field, chosen in [(sampling, "max_sessions", 260), (episodes, "limit", 435)]:
+            for invalid in (chosen - 1, chosen + 1, 0, -1, 1.5, True, None, 2 ** 53):
+                with self.subTest(field=field, invalid=invalid):
+                    target[field] = invalid
+                    with self.assertRaisesRegex(ValueError, field + "$"):
+                        validate_research_submission(record)
+            del target[field]
+            with self.assertRaisesRegex(ValueError, field + "$"):
+                validate_research_submission(record)
+            target[field] = chosen
+        for target, field in [(sampling, "sampled_sessions"), (episodes, "selected_episodes")]:
+            original, target[field] = target[field], None
+            with self.assertRaises(ValueError):
+                validate_research_submission(record)
+            target[field] = original
+
+    def test_v7_is_exclusive_to_the_split_rubric_and_known_caps(self):
+        old = read_sample("complete")
+        old["submission_meta"]["bench_versions"]["sampling_design_version"] = 7
+        old["capability_profile"]["coverage"]["sampling"]["max_sessions"] = 260
+        old["capability_profile"]["coverage"]["sampling"]["episodes"].update(unit="decision_point", limit=555)
+        with self.assertRaisesRegex(ValueError, "l3_rubric_version"):
+            validate_research_submission(old)
+        record = read_sample("supervision")
+        sampling = record["capability_profile"]["coverage"]["sampling"]
+        sampling["max_sessions"] = None
+        with self.assertRaisesRegex(ValueError, "max_sessions"):
+            validate_research_submission(record)  # v6 cannot be relabeled by adding one new field.
+        record["submission_meta"]["bench_versions"]["sampling_design_version"] = 7
+        sampling["episodes"].update(unit="work_arc", limit=None)
+        validate_research_submission(record)
+        del sampling["episodes"]["unit"]
+        with self.assertRaisesRegex(ValueError, r"episodes\.unit$"):
+            validate_research_submission(record)
+
     def test_sampling_v5_requires_a_counting_unit_and_honors_the_cap(self):
         record = read_sample("complete")
         record["submission_meta"]["bench_versions"].update(

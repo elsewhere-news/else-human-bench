@@ -18,7 +18,7 @@ from semantic.cache import SemanticCache
 from semantic.context_builder import build_session_view
 from semantic.l2_segmenter import segment_session
 from semantic.llm_client import LLMBackend, LLMCallResult
-from semantic.subagent_bridge import export_l2_shards, import_l2_and_export_l3
+from semantic.subagent_bridge import export_l2_shards, import_l2_and_export_l3, preflight_snapshot
 from tests.semantic_fixtures import scripted_checks
 
 
@@ -132,7 +132,7 @@ class TwoStageCLIContract(unittest.TestCase):
         self.assertEqual(small["performance"]["l2_work_units"], 2)
         self.assertEqual(len(few), 1)
         self.assertFalse(small["sampling"]["filtered_run"])
-        self.assertEqual(small["sampling"]["sampling_design_version"], 6)
+        self.assertEqual(small["sampling"]["sampling_design_version"], 7)
         _, full, all_arcs = self.evaluate("full", 4, "--max-sessions", "2", "--max-episodes", "1", "--full")
         self.assertEqual(full["performance"]["l2_work_units"], 4)
         self.assertEqual(len(all_arcs), 48)
@@ -159,10 +159,45 @@ class TwoStageCLIContract(unittest.TestCase):
             results = {item["item_id"]: {"episodes": judge._episodes(item["prompt"])} for item in items}
             Path(shard["output_path"]).write_text(json.dumps({"binding": shard["binding"], "results": results}))
         manifest = import_l2_and_export_l3(self.snapshot, gui, judge_model=judge.model_id)
-        self.assertEqual(manifest["sampling_meta"]["sampling_design_version"], 6)
+        self.assertEqual(manifest["sampling_meta"]["sampling_design_version"], 7)
         self.assertEqual(manifest["episode_weights"], weights)
         self.assertEqual(set(manifest["ep_meta"]), chosen)
         self.assertEqual(manifest["sampling_meta"]["episodes"]["strata"], report["sampling"]["episodes"]["strata"])
+
+    def test_dynamic_default_at_cli_gui_and_preflight_boundaries(self):
+        records = []
+        for i in range(301):
+            key = f"s-{i}"
+            n = 1 if i % 3 == 0 else 4
+            stamp = f"2026-{i % 9 + 1:02d}-05T00:00:00Z"
+            turns = [{"event_id": f"{key}-{j}", "timestamp": stamp, "user_text": f"Choice {j}."} for j in range(n)]
+            records.append({"client": "fixture", "session_id": key, "started_at": stamp, "turns": turns})
+        for n, cap in [(200, 495), (301, 435)]:
+            with self.subTest(n=n):
+                (self.snapshot / "canonical_sessions.jsonl").write_text(
+                    "".join(json.dumps(row) + "\n" for row in records[:n]))
+                with patch("semantic.subagent_bridge.detect_available_harnesses", return_value=[]):
+                    preview = preflight_snapshot(self.snapshot)["sampling_preview"]
+                self.assertEqual(preview["default_max_decisions"], cap)
+                _, report, chosen = self.evaluate(f"cli-{n}", 4)
+                self.assertEqual(len(chosen), cap)
+                self.assertEqual(report["sampling"]["sampled_sessions"], min(n, 260))
+                self.assertEqual(report["sampling"]["episodes"]["limit"], cap)
+                out = self.root / f"gui-{n}"
+                judge = FixedTwoPassJudge()
+                exported = export_l2_shards(self.snapshot, out, judge_model=judge.model_id)
+                self.assertEqual(exported["max_decisions"], cap)
+                for shard in exported["shards"]:
+                    items = json.loads(Path(shard["input_path"]).read_text())["items"]
+                    answers = {it["item_id"]: {"episodes": judge._episodes(it["prompt"])} for it in items}
+                    Path(shard["output_path"]).write_text(json.dumps({"binding": shard["binding"], "results": answers}))
+                manifest = import_l2_and_export_l3(self.snapshot, out, judge_model=judge.model_id)
+                self.assertEqual(set(manifest["ep_meta"]), chosen)
+                self.assertEqual(manifest["sampling_meta"]["episodes"]["strata"],
+                                 report["sampling"]["episodes"]["strata"])
+                cli = (self.root / f"cli-{n}" / "l3_judgements.jsonl").read_text().splitlines()
+                weights = {ep["ep_uid"]: ep["inclusion_weight"] for row in cli for ep in json.loads(row)["episodes"]}
+                self.assertEqual(manifest["episode_weights"], weights)
 
     def test_default_decision_mode_batches_only_short_l2_sessions(self):
         requests, report, judged = self.evaluate("default", 3)

@@ -63,7 +63,7 @@ class SessionCueBalanceTests(unittest.TestCase):
             for old, new in zip(previous.metadata["strata"], strata, strict=True):
                 self.assertEqual({key: new[key] for key in old}, old)
             self.assertEqual(len(plan.selected_sessions), cap)
-            self.assertAlmostEqual(sum(plan.session_weights.values()), 28)
+            self.assertAlmostEqual(sum(row["population"] * row["probability"] for row in strata), cap)
             self.assertNotIn("private-", json.dumps(plan.metadata))
             self.assertNotIn("Turn 1 request", json.dumps(plan.metadata))
 

@@ -16,9 +16,12 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.resample_census import classify
 from semantic.context_builder import SessionView
 from semantic.l3_judge import decision_point_id
-from semantic.sampler import DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS, plan_decision_sample, plan_semantic_sample
+from semantic.sampler import (
+    DEFAULT_MAX_SESSIONS, SAMPLING_DESIGN_VERSION, decision_limit, plan_decision_sample, plan_semantic_sample,
+)
 from semantic.schemas import DIMENSIONS, EVENT_TO_CHECKS
 from semantic.scoring import aggregate_scores
 
@@ -62,8 +65,7 @@ def replay(frame, salt, sessions, decisions):
     rows, pairs, votes = frame
     first = plan_semantic_sample(rows, max_sessions=sessions, salt=salt)
     selected = [pairs[s["session_id"]] for s in first.selected_sessions]
-    second = plan_decision_sample(selected, max_decisions=decisions, salt=salt,
-                                  session_weights=first.session_weights)
+    second = plan_decision_sample(selected, max_decisions=decisions, salt=salt, session_plan=first)
     scored = [{"session_key": view.session_key, "episodes": [
         votes[decision_point_id(ep["ep_uid"], cutoff)] for ep in record["episodes"]
         for cutoff in sorted(second.selected_points.get(ep["ep_uid"], ()))
@@ -76,25 +78,27 @@ def replay(frame, salt, sessions, decisions):
 def summarize(scenario, runs, sessions, decisions):
     frame = population(scenario)
     reference, dims = replay(frame, "census", None, None)
+    if decisions is None:
+        decisions = decision_limit(min(sessions, len(frame[0])))
     samples = [replay(frame, f"stress-{i}", sessions, decisions) for i in range(runs)]
-    within = [abs(s - reference) <= 3 for s, _ in samples]
+    baseline = {"total": reference, **dict(zip(DIMENSIONS, dims, strict=True))}
+    passed = [classify(baseline, {"total": s, **dict(zip(DIMENSIONS, d, strict=True))})[1] for s, d in samples]
     complete = [None not in d for _, d in samples]
-    joint = [ok and full and all(abs(x-y) <= 7 for x, y in zip(d, dims))
-             for ok, full, (_, d) in zip(within, complete, samples)]
-    return {"scenario": scenario, "repeats": runs, "l2": sessions, "l3": decisions,
+    return {"scenario": scenario, "repeats": runs, "sampling_design_version": SAMPLING_DESIGN_VERSION,
+            "l2": sessions, "l3": decisions,
             "full_score": reference, "median_score": median(s for s, _ in samples),
             "mean_difference_pp": round(mean(s - reference for s, _ in samples), 3),
-            "composite_within_3": mean(within), "all_dimensions_reportable": mean(complete),
-            "joint_within_3_and_7": mean(joint)}
+            "composite_within_3": mean(r["total"] for r in passed), "all_dimensions_reportable": mean(complete),
+            "joint_within_3_and_7": mean(all(r.values()) for r in passed)}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=500)
     parser.add_argument("--sessions", type=int, default=DEFAULT_MAX_SESSIONS)
-    parser.add_argument("--decisions", type=int, default=DEFAULT_MAX_DECISIONS)
+    parser.add_argument("--decisions", type=int, help="Override the dynamic point limit")
     args = parser.parse_args()
-    if min(args.repeats, args.sessions, args.decisions) < 1:
+    if min(args.repeats, args.sessions) < 1 or (args.decisions is not None and args.decisions < 1):
         parser.error("All arguments must be positive")
     for name in ("independent", "clustered", "sparse"):
         print(json.dumps(summarize(name, args.repeats, args.sessions, args.decisions)), flush=True)

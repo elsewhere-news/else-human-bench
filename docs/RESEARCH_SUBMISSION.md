@@ -57,11 +57,22 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 
 已有抽样口径标记的报告通过 `submission_meta.bench_versions.sampling_design_version` 回传该标记。旧报告缺少标记时省略该字段，按未知口径统计。
 
-抽样口径 v4、v5、v6 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录已知的抽样上限，`null` 表示全判时无上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。版本 5 和 6 的会话线索、平衡计数、分散抽点的起点、单场权重占比和评测用量不加入匿名包。
+抽样口径 v4 至 v7 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录本次抽样上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。
+
+抽样口径 v7 对应 L2 和 L3 规则 3.2、计分 4.1。两端在 `capability_profile.coverage.sampling` 下核对以下字段。
+
+| 阶段 | 本次上限 | 可选总量 | 抽中数 | 完成数 |
+|---|---|---|---|---|
+| L2 | `max_sessions` | `total_scorable_sessions` | `sampled_sessions` | `completed_sessions` |
+| L3 | `episodes.limit` | `episodes.eligible_episodes` | `episodes.selected_episodes` | `episodes.completed_episodes` |
+
+v7 必须带上两项上限和两项抽中数。上限为正整数，未设限时显式写 `null`。可选总量已知时，抽中数等于该总量与上限中的较小值。无上限时全选。失败影响完成数，仍保留原抽中数。默认有 200 场可读会话时，写入 L2 上限 260、抽中 200，L3 上限 495。即使可评点只有 300 个，L3 上限仍保留 495，另报抽中 300 个。手动设定上限时按实际配置回传。`--full` 使用工作弧和两项空上限。
+
+`max_sessions` 仅适用于 v7。旧包不补写上限，不根据已完成场次猜测曾经的限额。会话线索、分组清单、随机种子、单场权重占比和评测用量都不加入匿名包。
 
 客户端与接收端逐项核对 `coverage.execution` 和 `coverage.sampling`。L2 以 `sampling.sampled_sessions` 对应应评数、`completed_sessions` 对应完成数。L3 使用 `sampling.episodes.selected_episodes` 和 `completed_episodes`。两处都有观测值时必须一致。执行侧缺少计数时使用对应的抽样计数，有应评数和完成数即可复算失败数与失败率。任一阶段失败率严格超过 30% 时不出综合分，即使 `execution` 为空对象。覆盖计数、抽样单位、上限或失败率冲突会被接收端拒收，内部诊断码为 `invalid_coverage`。
 
-回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)及四份虚构样例，[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)。
+回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)、[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)、[判题 3.2 的 v6 样例](../tests/fixtures/research/supervision.json)及[生成 v7 虚构包的回归用例](../tests/test_supervision_contract.py)。
 
 ## 与接收服务对接
 

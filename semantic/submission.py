@@ -1085,15 +1085,17 @@ def _research_coverage(report: dict) -> dict:
     coverage = report["coverage"]
     sampling = report.get("sampling") or {}
     episodes = sampling.get("episodes") or {}
+    balanced = sampling.get("sampling_design_version") == 7
     l3_sampling = _pick(episodes, "total_episodes", "eligible_episodes", "selected_episodes", "completed_episodes")
     if "unit" in episodes:
         l3_sampling["unit"] = episodes["unit"]
+        native_limit = "max_decisions" if episodes["unit"] == "decision_point" else "max_episodes"
         if "limit" in episodes:
+            if balanced and native_limit in episodes and episodes["limit"] != episodes[native_limit]:
+                raise ValueError("Inconsistent values at coverage.sampling.episodes.limit")
             l3_sampling["limit"] = episodes["limit"]
-        else:
-            native_limit = "max_decisions" if episodes["unit"] == "decision_point" else "max_episodes"
-            if native_limit in episodes:
-                l3_sampling["limit"] = episodes[native_limit]
+        elif native_limit in episodes:
+            l3_sampling["limit"] = episodes[native_limit]
     execution = coverage.get("execution") or {}
     full_gap = sampling.get("full_snapshot_gap_stats")
     sampling_policy = sampling.get("policy")
@@ -1115,6 +1117,7 @@ def _research_coverage(report: dict) -> dict:
         "sampling": {
             "policy": sampling_policy if sampling_policy in ("full_scorable", "stratified", "stratified_sessions") else None,
             **_pick(sampling, "total_snapshot_sessions", "total_scorable_sessions", "sampled_sessions"),
+            **({"max_sessions": sampling["max_sessions"]} if balanced and "max_sessions" in sampling else {}),
             "completed_sessions": coverage.get("sessions_evaluated"),
             "weighted": bool(report["composite"].get("horvitz_thompson_weighted")),
             "filtered_run": bool(sampling.get("filtered_run")),

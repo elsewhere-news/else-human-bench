@@ -15,11 +15,15 @@ class DimensionThresholdTests(unittest.TestCase):
     def test_same_draw_and_credit_as_production(self):
         frame = frame_for("sparse")
         estimates = draw(frame, "stress-0")["production"]
-        production_total, _ = replay(frame, "stress-0", 140, 555)
+        production_total, _ = replay(frame, "stress-0", 260, 435)
         self.assertEqual(round(credit_score(estimates, 5), 2), production_total)
-        self.assertEqual(estimates["D5"], (2, 0.5, 1))
-        self.assertAlmostEqual(credit_score(estimates, 4), 45)
-        self.assertAlmostEqual(credit_score(estimates, 8), 42.5)
+        n, score, sessions = estimates["D5"]
+        self.assertAlmostEqual(n, 14)
+        self.assertEqual((score, sessions), (0.5, 7))
+        # Isolate a two-observation counterexample even when this seed covers all dimensions.
+        low_support = {**estimates, "D5": (2, 0.5, 1)}
+        self.assertAlmostEqual(credit_score(low_support, 4), 45)
+        self.assertAlmostEqual(credit_score(low_support, 8), 42.5)
         self.assertFalse(qualifies(7.9999999, 8))
         self.assertTrue(qualifies(7.999999999999999, 8))
 
@@ -66,10 +70,8 @@ class DimensionThresholdTests(unittest.TestCase):
         a, b = arms["production"], arms["uniform_control"]
         for code in ("D1", "D2", "D3", "D4"):
             self.assertEqual(a[code], b[code])
-        # With the same draw count, different months carry different L2 weights.
-        # The two realized Kish values need not be identical.
+        # The panel has identical session lengths and equal inclusion probabilities.
         for arm in (a, b):
-            self.assertGreater(arm["D5"][0], 146)
-            self.assertLessEqual(arm["D5"][0], 147)
-        self.assertEqual(a["D5"][2], 140)
+            self.assertAlmostEqual(arm["D5"][0], 90)
+        self.assertEqual(a["D5"][2], 90)
         self.assertLess(b["D5"][2], a["D5"][2])

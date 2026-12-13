@@ -63,12 +63,12 @@ def main(argv: list[str] | None = None) -> int:
         "--max-sessions",
         type=int,
         default=DEFAULT_MAX_SESSIONS,
-        help=f"Max scorable L2 sessions, stratified by month and depth (default: {DEFAULT_MAX_SESSIONS}; L1/M always 100%% full)",
+        help=f"Max scorable L2 sessions, balanced by month, client and depth (default: {DEFAULT_MAX_SESSIONS}; L1/M always 100%% full)",
     )
     caps = parser.add_mutually_exclusive_group()
     caps.add_argument(
         "--max-decisions", type=int,
-        help=f"Limit eligible L3 decision points (default: {DEFAULT_MAX_DECISIONS})",
+        help=f"Override the L3 point cap (default: 435 to {DEFAULT_MAX_DECISIONS}, based on selected sessions)",
     )
     caps.add_argument(
         "--max-episodes", type=int,
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--sample-stratified",
         type=int,
-        help="Explicitly sample N scorable sessions stratified by month and depth (overrides --max-sessions)",
+        help="Explicitly sample N scorable sessions balanced by month, client and depth (overrides --max-sessions)",
     )
     parser.add_argument("--seed", type=int, default=20261127, help="Reproducible seed for both stratified draws")
     parser.add_argument("--workers", type=int, default=12, help="Max adaptive concurrent workers (default: 12)")

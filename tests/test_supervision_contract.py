@@ -9,7 +9,7 @@ from semantic.l2_segmenter import _attach_episode_metadata
 from semantic.context_builder import SessionView, TurnView
 from semantic.research_contract import validate_research_submission
 from semantic.scoring import aggregate_scores, render_profile_markdown
-from semantic.sampler import SAMPLING_DESIGN_VERSION, plan_decision_sample, plan_episode_sample
+from semantic.sampler import DEFAULT_MAX_SESSIONS, SAMPLING_DESIGN_VERSION, plan_decision_sample, plan_episode_sample
 from semantic.schemas import NEW_EVENT_TYPES, CHECKS
 from semantic.submission import build_research_submission, render_submission_preview
 
@@ -49,7 +49,8 @@ def fictional_submission():
     l2 = [s for _, s in pairs]
     plan = plan_decision_sample(pairs)
     n = len(pairs)
-    metadata = {"sampling_design_version": SAMPLING_DESIGN_VERSION, "sampled_sessions": n,
+    metadata = {"sampling_design_version": SAMPLING_DESIGN_VERSION, "max_sessions": DEFAULT_MAX_SESSIONS,
+                "sampled_sessions": n,
                 "completed_sessions": n, "total_snapshot_sessions": n, "total_scorable_sessions": n,
                 "episodes": {**plan.metadata, "completed_episodes": n}}
     report = aggregate_scores(l2, l3, sampling_meta=metadata, episode_weights=plan.episode_weights)
@@ -63,7 +64,12 @@ def fictional_submission():
 class SupervisionContract(unittest.TestCase):
     def test_exact_new_inventory_and_capped_influence(self):
         report, example = fictional_submission()
-        self.assertEqual(example, json.loads(FIXTURE.read_text()))
+        # The shared v6 fixture remains a coverage check for the previous receiver.
+        expected = json.loads(FIXTURE.read_text())
+        validate_research_submission(expected)
+        expected["submission_meta"]["bench_versions"]["sampling_design_version"] = 7
+        expected["capability_profile"]["coverage"]["sampling"]["max_sessions"] = 260
+        self.assertEqual(example, expected)
         profile = example["capability_profile"]
         self.assertEqual(set(profile["checks"]), set(CHECKS))
         self.assertEqual(profile["checks"]["D4-C1"]["strong"], 16)

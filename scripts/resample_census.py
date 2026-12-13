@@ -31,13 +31,18 @@ from semantic.l3_judge import _prepare_decision_input, decision_point_id, group_
 from semantic.pipeline import _extract_d5_session_context
 from semantic.repeated_inputs import d5_cue_keys, index_repeated_inputs
 from semantic.sampler import (
-    DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS, SAMPLING_DESIGN_VERSION, _MethodIndex,
+    DEFAULT_MAX_SESSIONS, SAMPLING_DESIGN_VERSION, _MethodIndex,
     _index_methods, compute_snapshot_gap_stats, is_scorable_session, plan_decision_sample, plan_semantic_sample,
+    plan_decision_sample_v6, plan_semantic_sample_v6,
 )
+from semantic.sampling_candidate import budgets
 from semantic.schemas import DIMENSIONS, validate_finalized_checks
 from semantic.scoring import aggregate_scores
 
 REPEATS = 1000
+CONTROL_DESIGN = 6
+CONTROL_LIMITS = (140, 555)
+_DEFAULT = object()  # None explicitly removes the point cap for a census.
 MARGINS = {"total": 3, **dict.fromkeys(DIMENSIONS, 7)}
 BUCKETS = ("checks", "not_triggered", "excluded_model_only")
 VERSIONS = {"l2_spec_version": L2_SPEC_VERSION, "l3_rubric_version": L3_RUBRIC_VERSION,
@@ -78,7 +83,8 @@ def _verify_report(report, sessions, n_sessions, digest):
     scored = meta["episodes"]
     coverage = report["coverage"]
     execution = coverage["execution"]
-    _require(meta["sampling_design_version"] == SAMPLING_DESIGN_VERSION,
+    source_design = meta["sampling_design_version"]
+    _require(type(source_design) is int and source_design in (CONTROL_DESIGN, SAMPLING_DESIGN_VERSION),
              "Incompatible sampling design")
     _require(meta["filtered_run"] is False and meta["policy"] == "full_scorable"
              and meta["total_snapshot_sessions"] == meta["total_input_sessions"] == len(sessions)
@@ -228,6 +234,7 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     _require(count == report["sampling"]["episodes"]["completed_episodes"], "Mismatched L3 unit count")
     _same_scores(report, aggregate_scores(list(l2.values()), list(l3.values()), sampling_meta=report["sampling"]))
     coverage = {
+        "source_sampling_design_version": report["sampling"]["sampling_design_version"],
         "sessions": len(sessions), "readable_sessions": len(pairs),
         "sessions_without_candidates": sum(not any(ep["candidate_checks"] for ep in r["episodes"])
                                            for r in l2.values()),
@@ -250,12 +257,28 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     return frame
 
 
-def replay(frame: Census, seed: str, *, sessions=DEFAULT_MAX_SESSIONS, decisions=DEFAULT_MAX_DECISIONS):
-    first = plan_semantic_sample(frame.sessions, max_sessions=sessions, salt=seed,
-                                 d5_cues=frame.cues, raw_telemetry=frame.telemetry, _method_index=frame.methods)
+def replay(frame: Census, seed: str, *, sessions=DEFAULT_MAX_SESSIONS, decisions=_DEFAULT):
+    """Run the production sampler, including its dynamic default when no L3 limit is supplied."""
+    return _replay(frame, seed, sessions, decisions, control=False)
+
+
+def replay_v6(frame: Census, seed: str):
+    """Fixed historic control. Never infer the algorithm from the source census version."""
+    return _replay(frame, seed, *CONTROL_LIMITS, control=True)
+
+
+def _replay(frame, seed, sessions, decisions, *, control):
+    sample_sessions = plan_semantic_sample_v6 if control else plan_semantic_sample
+    first = sample_sessions(frame.sessions, max_sessions=sessions, salt=seed,
+                            d5_cues=frame.cues, raw_telemetry=frame.telemetry, _method_index=frame.methods)
     pairs = [frame.pairs[f"{s['client']}:{s['session_id']}"] for s in first.selected_sessions]
-    second = plan_decision_sample(pairs, max_decisions=decisions, salt=seed,
-                                  session_weights=first.session_weights, _verified_candidates=frame.candidates)
+    options = {"salt": seed, "_verified_candidates": frame.candidates}
+    if decisions is not _DEFAULT:
+        options["max_decisions"] = decisions
+    if control:
+        second = plan_decision_sample_v6(pairs, session_weights=first.session_weights, **options)
+    else:
+        second = plan_decision_sample(pairs, session_plan=first, **options)
     rows = []
     for view, record in pairs:
         selected = [frame.points[decision_point_id(ep["ep_uid"], cutoff)]
@@ -352,8 +375,9 @@ def summarize(frame, rows):
         direction, delegation = (bool(row["d4_check_counts"][cid]) for cid in DIMENSIONS["D4"]["checks"])
         support[{(True, True): "both", (True, False): "direction_only", (False, True): "delegation_only",
                  (False, False): "neither"}[direction, delegation]] += 1
+    session_limit, point_limit = budgets(frame.coverage["readable_sessions"])
     return {"versions": {**VERSIONS, "sampling_design_version": SAMPLING_DESIGN_VERSION},
-            "session_limit": DEFAULT_MAX_SESSIONS, "point_limit": DEFAULT_MAX_DECISIONS,
+            "session_limit": session_limit, "point_limit": point_limit,
             "seeds": {"first": "0", "last": str(REPEATS-1)}, "input_sha256": frame.hashes,
             "census": frame.coverage, "baseline": frame.baseline, "joint": joint,
             "d4_coverage": {k: support[k] for k in ("both", "direction_only", "delegation_only", "neither")},
@@ -372,6 +396,8 @@ def render_summary(summary):
         f"联合通过率的单侧 95% 精确置信下限为 {j['one_sided_lower_95']:.4%}。"
         f"双侧 95% 精确置信区间为 {j['two_sided_95'][0]:.4%} 至 {j['two_sided_95'][1]:.4%}。",
         "",
+        f"原始全评记录的抽样口径为 {c['source_sampling_design_version']}，"
+        f"本次回抽使用口径 {summary['versions']['sampling_design_version']}。"
         f"快照共 {c['sessions']} 场，其中 {c['readable_sessions']} 场可读。"
         f"可读但没有候选的 {c['sessions_without_candidates']} 场仍在抽样总体里。"
         f"原始 {c['source_turns']} 轮有 {c['source_gap_turns']} 轮缺少证据。"
@@ -438,7 +464,7 @@ def main():
         summary = run(args.snapshot, args.eval_dir, args.output)
     except InvalidCensus as exc:
         parser.exit(2, f"Census verification failed: {exc}\n")
-    except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:
         parser.exit(2, f"Unable to validate frozen inputs or write results ({type(exc).__name__}).\n")
     print(json.dumps(summary["joint"], allow_nan=False))
     return 0 if summary["joint"]["accepted"] else 1

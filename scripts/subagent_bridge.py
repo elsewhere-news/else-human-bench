@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     p_l2.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS)
     l3_sample = p_l2.add_mutually_exclusive_group()
     l3_sample.add_argument("--max-decisions", type=int,
-                           help=f"Limit eligible L3 decision points (default: {DEFAULT_MAX_DECISIONS})")
+                           help=f"Override the L3 point cap (default: 435 to {DEFAULT_MAX_DECISIONS}, based on selected sessions)")
     l3_sample.add_argument("--max-episodes", type=int, help="Use work-arc sampling with this L3 limit")
     p_l2.add_argument("--full", action="store_true", help="Use all readable sessions and judge all eligible work arcs")
     p_l2.add_argument("--sample-stratified", type=int)

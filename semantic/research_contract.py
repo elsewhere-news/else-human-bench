@@ -215,6 +215,17 @@ def _checked_ratio(numerator: int | None, denominator: int | None, reported: flo
     return calculated
 
 
+def _check_selection(selected, eligible, source: dict, field: str, path: str) -> None:
+    """V7 budgets describe the draw before execution failures. Null means uncapped."""
+    if field not in source:
+        raise ValueError(f"Missing required field at {path}")
+    limit = source[field]
+    if selected is None or (limit is not None and selected > limit):
+        raise ValueError(f"Inconsistent counts at {path}")
+    if eligible is not None and selected != (eligible if limit is None else min(eligible, limit)):
+        raise ValueError(f"Inconsistent counts at {path}")
+
+
 def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tuple[bool, bool]:
     snapshot = coverage["full_snapshot_gap_stats"]
     evidence_ratio = coverage["evidence_gap_ratio"]
@@ -230,10 +241,18 @@ def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tupl
                    ("completed_sessions", "sampled_sessions", "total_scorable_sessions")), "L2 sampling")
     episodes = sampling["episodes"]
     unit = episodes.get("unit")
-    if unit is None and (sampling_design_version in (4, 5, 6) or "limit" in episodes):
+    typed = sampling_design_version in (4, 5, 6, 7)
+    if unit is None and (typed or "limit" in episodes):
         raise ValueError("Missing required field at coverage.sampling.episodes.unit")
-    if unit == "decision_point" and sampling_design_version not in (4, 5, 6):
-        raise ValueError("Decision points require sampling design v4, v5 or v6 at coverage.sampling.episodes.unit")
+    if unit == "decision_point" and not typed:
+        raise ValueError("Decision points require sampling design v4 or later at coverage.sampling.episodes.unit")
+    if sampling_design_version == 7:
+        _check_selection(sampling["sampled_sessions"], sampling["total_scorable_sessions"],
+                         sampling, "max_sessions", "coverage.sampling.max_sessions")
+        _check_selection(episodes["selected_episodes"], episodes["eligible_episodes"],
+                         episodes, "limit", "coverage.sampling.episodes.limit")
+    elif "max_sessions" in sampling:
+        raise ValueError("Unexpected field at coverage.sampling.max_sessions")
     _ordered(tuple(episodes[name] for name in
                    ("completed_episodes", "selected_episodes", "eligible_episodes")), "L3 sampling")
     _ordered((episodes["selected_episodes"], episodes.get("limit")), "coverage.sampling.episodes.limit")
@@ -254,6 +273,8 @@ def validate_research_submission(payload: Any) -> None:
     profile = payload["capability_profile"]
     versions = payload["submission_meta"]["bench_versions"]
     split = versions["l3_rubric_version"] == "3.2"
+    if versions.get("sampling_design_version") == 7 and not split:
+        raise ValueError("Sampling design v7 requires rubric 3.2 at submission_meta.bench_versions.l3_rubric_version")
     fixed_denominator = versions["scoring_version"] in ("4.0", "4.1")
     if split and versions["scoring_version"] != "4.1":
         raise ValueError("Inconsistent value at submission_meta.bench_versions.scoring_version")

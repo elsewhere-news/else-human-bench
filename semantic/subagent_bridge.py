@@ -60,8 +60,8 @@ from .llm_client import LLMBackend, LLMCallResult, LLMError, _find_binary, subsc
 from .model_router import detect_available_harnesses
 from .pipeline import _extract_d5_session_context
 from .sampler import (
-    DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS, compute_snapshot_gap_stats, plan_decision_sample, plan_episode_sample,
-    plan_semantic_sample,
+    DEFAULT_MAX_SESSIONS, SAMPLING_DESIGN_VERSION, SamplingPlan, compute_snapshot_gap_stats, decision_limit,
+    plan_decision_sample, plan_decision_sample_v6, plan_episode_sample, plan_semantic_sample,
 )
 from .schemas import hydrate_l3_response, validate_finalized_checks, validate_l2_session, validate_l2_window, validate_l3_output
 from .scoring import CAPTURE_DEGRADED_GAP_RATIO, aggregate_scores, render_profile_markdown
@@ -247,7 +247,7 @@ def preflight_snapshot(
             "policy": sp_meta["policy"],
             "total_scorable_sessions": sp_meta["total_scorable_sessions"],
             "planned_sampled_sessions": sp_meta["sampled_sessions"],
-            "default_max_decisions": DEFAULT_MAX_DECISIONS,
+            "default_max_decisions": decision_limit(sp_meta["sampled_sessions"]),
         },
         "active_days": ((raw_telemetry.get("M1") or {}).get("active_days")) if raw_telemetry else None,
         "local_cli_harnesses": cli_harnesses,
@@ -835,7 +835,7 @@ def export_l2_shards(
         "max_items_per_shard": max_items_per_shard,
         "suggested_workers": target_workers,
         "max_episodes": None if force_full else max_episodes,
-        "max_decisions": (DEFAULT_MAX_DECISIONS if max_decisions is None else max_decisions)
+        "max_decisions": (decision_limit(len(views)) if max_decisions is None else max_decisions)
                          if not force_full and max_episodes is None else None,
         "sample_salt": str(sample_seed),
         "snapshot_dir": str(Path(snapshot_dir).resolve()),
@@ -1094,7 +1094,15 @@ def import_l2_and_export_l3(
         sample_options = {"salt": manifest["sample_salt"], "session_weights": manifest["session_weights"]}
         by_decision = manifest.get("max_decisions") is not None
         if by_decision:
-            plan = plan_decision_sample(pairs, max_decisions=manifest["max_decisions"], **sample_options)
+            version = manifest["sampling_meta"].get("sampling_design_version")
+            if version == SAMPLING_DESIGN_VERSION:
+                first = SamplingPlan(selected, manifest["session_weights"], manifest["sampling_meta"])
+                plan = plan_decision_sample(pairs, max_decisions=manifest["max_decisions"],
+                                            salt=manifest["sample_salt"], session_plan=first)
+            elif version == 6:
+                plan = plan_decision_sample_v6(pairs, max_decisions=manifest["max_decisions"], **sample_options)
+            else:
+                raise ValueError("Unsupported sampling design in L2 manifest; re-export L2.")
         else:
             plan = plan_episode_sample(pairs, max_episodes=manifest["max_episodes"], **sample_options)
         for view, ep, unit_id, cutoff, cands in _selected_l3_units(pairs, plan, by_decision=by_decision):

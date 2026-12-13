@@ -94,7 +94,10 @@ class MethodEvidence(unittest.TestCase):
                 self.assertEqual(plan.session_weights, plan_semantic_sample(rows[::-1], max_sessions=n, salt=str(k)).session_weights)
                 self.assertEqual(set(plan.session_weights.values()), set(unmarked.session_weights.values()))
                 self.assertTrue(all(math.isclose(v, 43 / n) for v in plan.session_weights.values()))
-                self.assertLess(abs(plan.metadata["method_material"]["selected_write_sessions"] - n * 17 / 43), 1)
+                self.assertEqual(plan.session_weights, plan_semantic_sample(control, max_sessions=n, salt=str(k)).session_weights)
+                self.assertEqual(plan.metadata["method_material"]["allocation"], "diagnostic_only")
+                self.assertEqual(plan.metadata["method_material"]["selected_write_sessions"],
+                                 sum(f"fiction:row-{i}" in plan.session_weights for i in range(17)))
 
 
 class MethodRounding(unittest.TestCase):
@@ -131,7 +134,8 @@ class MethodRounding(unittest.TestCase):
                     counts.update(picked)
                 self.assertEqual(counts, Counter(dict.fromkeys(owners, quota * 12)))
 
-    def test_increasing_seats_keeps_the_old_points_for_equal_blocks(self):
+    def test_v6_increasing_seats_keeps_the_old_points_for_equal_blocks(self):
+        from semantic.sampler import plan_decision_sample_v6
         pairs = arc_population([["decision_fork"]] * 18)
         for view, record in pairs:
             ep, = record["episodes"]
@@ -140,7 +144,7 @@ class MethodRounding(unittest.TestCase):
                              "turn_indices": [i]} for i in (1, 2, 3)]
         selected = set()
         for cap in range(1, 55):
-            plan = plan_decision_sample(pairs, max_decisions=cap, salt="held-constant")
+            plan = plan_decision_sample_v6(pairs, max_decisions=cap, salt="held-constant")
             self.assertEqual(len(selected - plan.selected_ids), 0)
             self.assertEqual(len(plan.selected_ids - selected), 1)
             self.assertEqual(plan.metadata["within_block_sampling"], "ranked_prefix_by_block_size")

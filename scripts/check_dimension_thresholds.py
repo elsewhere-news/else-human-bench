@@ -2,7 +2,7 @@
 """Offline threshold sensitivity on fictional populations. No histories or model calls.
 
 A single production draw feeds every display/credit threshold. A separate,
-uniform control arm varies only within-leaf placement of D5-C1 points.
+uniform control arm varies only the placement of equal-probability D5-C1 points.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ if __name__ == "__main__":
 from scripts.stress_sampling import LEVELS, population
 from semantic.l3_judge import decision_point_id
 from semantic.sampler import (
-    SAMPLING_DESIGN_VERSION, DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS, _rank,
+    SAMPLING_DESIGN_VERSION, DEFAULT_MAX_SESSIONS, _rank, decision_limit,
     plan_decision_sample, plan_semantic_sample,
 )
 from semantic.scoring import CHECK_CAP_NEFF, DIM_MIN_NEFF, DIM_FULL_CREDIT_NEFF, aggregate_scores, dimension_estimate
@@ -84,18 +84,16 @@ def frame_for(name):
 
 
 def uniform_method_points(roster, plan, first_weights, salt):
-    """Uniform alternative to the production spread in the dense one-leaf control."""
-    cell, = (r for r in plan.metadata["strata"] if r["cell"] == ["D5", "D5-C1"])
+    """Keep the realized count and common design weight, shuffle only the point IDs."""
     points = [(session, uid) for session, events in roster.items()
               for uid, event in events.items() if event == METHOD]
-    if len(points) != cell["population"]:
-        raise ValueError("Control requires all method points to form one stratum")
     result = dict(plan.episode_weights)
-    for _, uid in points:
-        result.pop(uid, None)
-    points.sort(key=lambda x: (_rank(f"episodes|{salt}", x[1]), x[1]))
-    for session, uid in points[:cell["selected"]]:
-        result[uid] = first_weights[session] / cell["probability"]
+    weights = [result.pop(uid) for _, uid in points if uid in result]
+    if len({first_weights[s] for s, _ in points}) != 1 or len(set(weights)) != 1:
+        raise ValueError("Dense control requires equal-probability method decisions")
+    points.sort(key=lambda x: (_rank(f"uniform-method|{salt}", x[1]), x[1]))
+    for _, uid in points[:len(weights)]:
+        result[uid] = weights[0]
     if len(result) != len(plan.selected_ids):
         raise AssertionError("Decision budget changed")
     return result
@@ -116,8 +114,8 @@ def draw(frame, salt, *, census=False, spread=False):
     rows, pairs, votes = frame
     first = plan_semantic_sample(rows, max_sessions=None if census else DEFAULT_MAX_SESSIONS, salt=salt)
     selected = [pairs[s["session_id"]] for s in first.selected_sessions]
-    plan = plan_decision_sample(selected, max_decisions=None if census else DEFAULT_MAX_DECISIONS, salt=salt,
-                                session_weights=first.session_weights)
+    limits = {"max_decisions": None} if census else {}
+    plan = plan_decision_sample(selected, salt=salt, session_plan=first, **limits)
     roster = {view.target_key: {decision_point_id(ep["ep_uid"], ep["u_end"]): ep["events"][0]["event_type"]
                                for ep in rec["episodes"] if ep["events"]} for view, rec in selected}
 
@@ -214,9 +212,10 @@ def main():
     if args.repeats < 2 or args.repeats % 2:
         parser.error("Use an even number of draws, at least 2")
     result = {
-        "repeats_per_scenario": args.repeats, "sessions": DEFAULT_MAX_SESSIONS, "decisions": DEFAULT_MAX_DECISIONS,
+        "repeats_per_scenario": args.repeats, "sessions": DEFAULT_MAX_SESSIONS,
+        "decisions": decision_limit(DEFAULT_MAX_SESSIONS),
         "question_weight_cap": CHECK_CAP_NEFF, "sampling_design_version": SAMPLING_DESIGN_VERSION,
-        "question_allocation": "equal_with_capacity", "display_threshold": DIM_MIN_NEFF,
+        "question_allocation": "all_candidate_questions", "display_threshold": DIM_MIN_NEFF,
         "full_credit_threshold": DIM_FULL_CREDIT_NEFF,
         "exact_block_comparison": {
             t: {b: exact_same_count(t, b) for b in (1, 2, 4) if t % b == 0} for t in THRESHOLDS},

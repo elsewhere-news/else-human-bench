@@ -11,8 +11,10 @@ import unittest
 
 from scripts.resample_census import (
     InvalidCensus, MARGINS, REPEATS, classify, confidence, draw, load_census,
-    minimum_passes, replay, run, summarize,
+    minimum_passes, replay, replay_v6, run, summarize,
 )
+from scripts import replay_sampling_candidate as comparison
+from scripts.stress_sampling_candidate import prepare
 from semantic.context_builder import build_session_view
 from semantic.llm_client import LLMBackend, LLMCallResult
 from semantic.pipeline import evaluate_snapshot
@@ -143,17 +145,31 @@ class CensusReplay(unittest.TestCase):
                 direct_pairs = [(build_session_view(frame.sessions, s), frame.pairs[f"fiction:{s['session_id']}"][1])
                                 for s in first_direct.selected_sessions]
                 self.assertEqual(second, plan_decision_sample(direct_pairs, max_decisions=21, salt=str(seed),
-                                                               session_weights=first_direct.session_weights))
+                                                               session_plan=first_direct))
                 self.assertEqual(second.episode_weights, {
                     ep["ep_uid"]: ep["inclusion_weight"] for r in expected["l3_sessions"] for ep in r["episodes"]})
                 for key in ("checks", "dimensions", "composite"):
                     self.assertEqual(score[key], expected["score_report"][key])
+
+    def test_design_six_census_does_not_override_replay_version(self):
+        path = self.full / "score_report.json"
+        data = json.loads(path.read_bytes())
+        data["sampling"]["sampling_design_version"] = 6
+        path.write_text(json.dumps(data))
+        previous = path.read_bytes()
+        frame = load_census(self.snapshot, self.full)
+        self.assertEqual(frame.coverage["source_sampling_design_version"], 6)
+        self.assertEqual(replay(frame, "1")[1].metadata["sampling_design_version"], 7)
+        self.assertEqual(replay_v6(frame, "1")[1].metadata["sampling_design_version"], 6)
+        self.assertEqual(path.read_bytes(), previous)
 
     def test_reject_filtered_and_incomplete_sessions_or_scores(self):
         path = self.full / "score_report.json"
         old = path.read_bytes()
         for direct, field, value in (((), "execution_status", "partial"), (("sampling",), "filtered_run", True),
                                      (("sampling",), "sampling_design_version", 5),
+                                     (("sampling",), "sampling_design_version", 6.0),
+                                     (("sampling",), "sampling_design_version", 8),
                                      (("coverage",), "input_limit_turns", 1),
                                      (("composite",), "final_score_pct", 99.5),
                                      (("sampling", "episodes"), "selected_episodes", 15),
@@ -227,6 +243,9 @@ class CensusReplay(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             report = run(self.snapshot, self.full, self.root / "results")
         self.assertTrue(report["joint"]["accepted"])
+        self.assertEqual(report["versions"]["sampling_design_version"], 7)
+        self.assertEqual(report["census"]["source_sampling_design_version"], 7)
+        self.assertEqual((report["session_limit"], report["point_limit"]), (260, 555))
         self.assertEqual(report["joint"]["successes"], REPEATS)
         self.assertEqual(report["d4_coverage"]["direction_only"], 1000)
         draws = (self.root / "results/draws.jsonl").read_bytes()
@@ -240,6 +259,44 @@ class CensusReplay(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
+    def test_production_draws_reproduce_original_candidate_and_keep_v6_control(self):
+        trial = prepare("mix")
+        for seed in ("0", "501000", "503999"):
+            with self.subTest(seed=seed):
+                report, first, second = replay(trial.frame, seed)
+                expected, p1, p2 = trial.sample(seed, 260, 435)
+                self.assertEqual((len(p1), len(p2)), (260, 435))
+                self.assertEqual(first.session_weights, {sid: float(1 / p) for sid, p in p1.items()})
+                self.assertEqual(second.selected_ids, set(p2))
+                for sid in p1:
+                    for uid in trial.keys[sid]:
+                        if uid in p2:
+                            self.assertEqual(second.episode_weights[uid], float(1 / (p1[sid] * p2[uid])))
+                for field in ("checks", "dimensions", "composite"):
+                    self.assertEqual(report[field], expected[field])
+                control = trial.draw(seed, comparison.CONTROL)
+                current = trial.draw(seed, comparison.CANDIDATE)
+                self.assertEqual((control["sessions"], control["points"]), (140, 555))
+                self.assertEqual((current["sessions"], current["points"]), (260, 435))
+        for arm, row, limit, version in ((comparison.CONTROL, control, (140, 555), 6),
+                                         (comparison.CANDIDATE, current, (260, 435), 7)):
+            rows = [{**row, "seed": str(i)} for i in range(1000, 2000)]
+            summary = comparison.summarize(trial, arm, rows, 1000)
+            self.assertEqual(summary["design"], f"design-{version}")
+            self.assertEqual(summary["versions"]["sampling_design_version"], version)
+            self.assertEqual((summary["session_limit"], summary["point_limit"]), limit)
+            self.assertEqual(summary["seeds"], {"first": "1000", "last": "1999"})
+
+    def test_dynamic_and_unbounded_point_limits_are_distinct(self):
+        frame = prepare("mix").frame
+        for count, limit in ((140, 555), (200, 495), (260, 435)):
+            with self.subTest(sessions=count):
+                _, first, second = replay(frame, "budget", sessions=count)
+                self.assertEqual(len(first.session_weights), count)
+                self.assertEqual(len(second.selected_ids), limit)
+        self.assertEqual(len(replay(frame, "budget", sessions=200, decisions=13)[2].selected_ids), 13)
+        self.assertGreater(len(replay(frame, "budget", sessions=200, decisions=None)[2].selected_ids), 555)
+
     def test_high_marginal_pass_rates_do_not_override_the_joint_gate(self):
         baseline = dict.fromkeys(MARGINS, 50)
         rows = []
@@ -252,7 +309,8 @@ class Gate(unittest.TestCase):
             errors, status = classify(baseline, observed)
             rows.append({"seed": str(i), "scores": observed, "error_pp": errors, "passed": status,
                          "joint_pass": all(status.values()), "d4_check_counts": {"D4-C1": 8, "D4-C2": 8}})
-        summary = summarize(SimpleNamespace(coverage={}, baseline=baseline, hashes={}), rows)
+        summary = summarize(SimpleNamespace(coverage={"readable_sessions": 200}, baseline=baseline, hashes={}), rows)
+        self.assertEqual(summary["point_limit"], 495)
         self.assertTrue(all(m["one_sided_lower_95"] >= .95 for m in summary["metrics"].values()))
         self.assertEqual(summary["metrics"]["D1"]["missing"], 30)
         self.assertEqual(summary["joint"]["successes"], 940)

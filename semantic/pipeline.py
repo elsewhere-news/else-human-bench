@@ -22,7 +22,8 @@ from .l3_judge import decision_point_id, judge_decision_point, judge_episode
 from .llm_client import LLMBackend, MeteredBackend, summarize_usage
 from .method_evidence import design_coverage
 from .sampler import (
-    DEFAULT_MAX_DECISIONS,
+    SamplingPlan,
+    decision_limit,
     DEFAULT_MAX_EPISODES,
     DEFAULT_MAX_SESSIONS,
     SAMPLING_DESIGN_VERSION,
@@ -85,6 +86,7 @@ def evaluate_session_views(
     capture_degraded_override: bool | None = None,
     session_weights: dict[str, float] | None = None,
     sampling_meta: dict[str, Any] | None = None,
+    session_plan: SamplingPlan | None = None,
     method_leads: set[str] | None = None,
     continue_on_error: bool = False,
     progress_cb=None,
@@ -103,6 +105,7 @@ def evaluate_session_views(
     meta = dict(sampling_meta or {})
     meta.setdefault("sampling_design_version", SAMPLING_DESIGN_VERSION)
     meta.setdefault("sampled_sessions", len(session_views))
+    meta.setdefault("max_sessions", None)
     meta.setdefault("filtered_run", False)
     completed = {}
     pending = []
@@ -163,8 +166,9 @@ def evaluate_session_views(
             selected = [(v, ep, None) for v, rec in pairs for ep in rec["episodes"]
                         if ep["ep_uid"] in plan.selected_ids]
         else:
-            limit = DEFAULT_MAX_DECISIONS if max_decisions is None else max_decisions
-            plan = plan_decision_sample(pairs, max_decisions=limit, salt=sample_salt, session_weights=session_weights)
+            limit = decision_limit(len(session_views)) if max_decisions is None else max_decisions
+            plan = plan_decision_sample(pairs, max_decisions=limit, salt=sample_salt,
+                                        session_weights=session_weights, session_plan=session_plan)
             selected = [(v, ep, cutoff) for v, rec in pairs for ep in rec["episodes"]
                         for cutoff in sorted(plan.selected_points.get(ep["ep_uid"], ()))]
         meta["episodes"] = plan.metadata
@@ -367,6 +371,7 @@ def evaluate_snapshot(
             capture_degraded_override=capture_degraded_override,
             session_weights=session_weights,
             sampling_meta=sampling_meta,
+            session_plan=plan,
             method_leads=plan.method_leads,
             continue_on_error=continue_on_error,
             progress_cb=progress_cb,
