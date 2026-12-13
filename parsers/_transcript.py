@@ -1,4 +1,4 @@
-"""Read-only wire-format helpers shared by the Claude Code and Kimi Code adapters."""
+"""Read-only wire-format helpers shared by the project transcript and queue adapters."""
 import json
 from datetime import datetime, timezone
 

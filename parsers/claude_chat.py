@@ -1,4 +1,4 @@
-"""Claude web/desktop conversation export format and local Chromium response snapshots."""
+"""Web and desktop agent conversation exports and local Chromium response snapshots."""
 import hashlib
 import json
 from collections import Counter, defaultdict

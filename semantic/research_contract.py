@@ -73,7 +73,7 @@ def normalize_public_model(raw: Any) -> tuple[str | None, str | None]:
 
 
 def public_label(value: Any, kind: str) -> str | None:
-    """Publish a supported harness or a normalized model identifier."""
+    """Publish a supported agent identifier or a normalized model identifier."""
     if kind == "model":
         return normalize_public_model(value)[0]
     if not isinstance(value, str) or not value.strip() or value.strip().lower() == "unknown":

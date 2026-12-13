@@ -1,10 +1,10 @@
-"""Doubao Work desktop and Doubao App work-mode native evidence, read-only.
+"""Desktop agent and in-app work-mode native evidence, read-only.
 
 Protocol evidence and public fixtures:
 https://github.com/alibaba/loongsuite-pilot/blob/3d9f44c08a2cb96d8a3878f1c6c69b24b30fb32c/docs/doubao-work.md
 https://github.com/alibaba/loongsuite-pilot/tree/3d9f44c08a2cb96d8a3878f1c6c69b24b30fb32c/tests/unit/inputs
 The shape under .sessions is product-specific. Product tasks, child trajectories,
-ordinary Doubao chat, and Feishu group chat are independent sources.
+ordinary app chat, and Feishu group chat are independent sources.
 """
 import json
 import re

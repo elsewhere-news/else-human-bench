@@ -46,6 +46,15 @@ class SupervisoryChoices(unittest.TestCase):
         self.assertEqual(EVENT_TO_CHECKS["review_capacity"], ("D4-C2",))
         self.assertEqual(EVENT_TO_CHECKS["delegation_scope"], ("D4-C2",))
 
+    def test_gui_output_contract_reuses_event_and_evidence_rules(self):
+        rules, contract = _worker_guide("l2").split("## 分片执行与输出契约")
+        self.assertIn(f"第 2 至 4 节列出的 {len(EVENT_TYPES)} 类事件", contract)
+        self.assertIn("原话摘录、概括和长度要求见第 2 节", contract)
+        self.assertIn("2–28 字", rules)
+        self.assertIn("其余事件不超过 18 字概括", rules)
+        self.assertNotIn("证据说明不超过 18 字", contract)
+        self.assertIn("`review_capacity` 的两处原话按第 3 节分别填写", contract)
+
     def test_routing_contrasts_have_exactly_the_expected_opportunities_when_labelled(self):
         cases = list(samples())
         self.assertEqual(len(cases), 190)

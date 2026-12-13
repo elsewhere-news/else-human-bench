@@ -1,4 +1,4 @@
-"""OpenCode relational transcript protocol, including embedded hosts with a relocated data home."""
+"""Relational agent transcript protocol, including embedded hosts with a relocated data home."""
 import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -29,7 +29,7 @@ def _tokens(tokens):
 
 
 def _measurements(message, parts, *, flash):
-    # In QwenWork's Flash engine, step-finish receipts are model calls; the
+    # In the embedded Flash engine, step-finish receipts are model calls; the
     # enclosing assistant message may repeat the last call's tokens.
     finishes = [part for part in parts if part.get("type") == "step-finish"] if flash else []
     exact_calls = [value for part in finishes if (value := _tokens(part.get("tokens"))) is not None]

@@ -538,7 +538,7 @@ def parse(home, audit):
                     audit.setdefault("read_errors",{})[str(path)] = type(exc).__name__
             if base.is_dir() and app != "Cindy":
                 _claim(audit,base)
-    # ChatGPT desktop can persist encrypted conversations. Inventory only the actual
+    # The desktop agent can persist encrypted conversations. Inventory only the actual
     # conversation directories; browser cookies or a CUA service install are not evidence.
     for root in (home/"Library/Application Support/com.openai.chat",home/"Library/Containers/com.openai.chat/Data/Library/Application Support/com.openai.chat"):
         if root.is_dir():

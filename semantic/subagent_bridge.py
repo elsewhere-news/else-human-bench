@@ -177,8 +177,7 @@ def preflight_snapshot(
             "local_cli_harnesses": [],
             "recommended_track": "stop_friendly_notice",
             "friendly_message_zh": (
-                "本次在本机没有找到可读的 AI Agent 本地会话日志（可能平时主要在网页端使用，或尚未在本机运行过桌面/CLI Agent）。"
-                "不需要手动折腾导出了——等你开始在本地 Agent 客户端里日常协作一段时间后，再随时跑一次即可获得完整的五维体检。"
+                "本机没有找到可读的 agent 会话记录。无需手动导出。用本机的 agent 协作一段时间后，可以再试一次。"
             ),
         }
 
@@ -197,8 +196,7 @@ def preflight_snapshot(
     if scorable_sessions == 0:
         status = "empty_or_web_only"
         msg = (
-            "本机扫描未发现包含可读对话正文的本地 Agent 会话（仅检测到空白记录或纯网页索引）。"
-            "目前网页端记录不做复杂手动导出引导——欢迎后续使用 Codex、Claude Code、Antigravity、Cursor 等本地 Agent 工具协作一段时间后再来体检！"
+            "本机只找到空白记录或索引，没有可读的 agent 对话正文。等本机积累了可读记录后，可以再试一次。"
         )
     elif gap_ratio > CAPTURE_DEGRADED_GAP_RATIO:
         status = "capture_degraded"
@@ -216,7 +214,7 @@ def preflight_snapshot(
         status = "ready"
         msg = (
             f"扫描就绪：共 {total_sessions} 场本地会话（可读 {scorable_sessions} 场 / {scorable_turns} 轮，"
-            f"覆盖 {len(clients_counts)} 个客户端），可直接开始静默语义评估。"
+            f"覆盖 {len(clients_counts)} 个来源），可直接开始评测。"
         )
 
     cli_harnesses = []

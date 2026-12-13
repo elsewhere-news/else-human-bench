@@ -38,7 +38,7 @@ L3_SYSTEM_PROMPT = """你是 else human bench 的 L3 语义能力判官（规范
    - **EXCLUDED_MODEL_ONLY（不进分母 · 隔离模型代考）**：只要该动作完全由助手/模型自行完成（如助手自主核验且没有人的核验或放行选择、助手自己发现看错表并修好、助手自己更新项目记忆或顺手复用流程），必须返回 `verdict="EXCLUDED_MODEL_ONLY"` 且 `actor_attribution="model_only_uncredited"`——**既不白送分，也不扣人 FAIL！**
    - **NO_OPPORTUNITY（仅限条件题 D1-C2 和 D3-C3）**：任务不依赖对话外私有前提，或无显性跨端/线上/受众/兼容外溢风险时使用。
 2. 只评通用 AI 协作选择，严禁考领域专业知识（编程、编辑、研究、叙事、设计同等标准）。
-3. 严禁把带 ATTRIBUTION_GUARD (possible_text_sources) 的上游 Agent 派单文本记为真人原创 D1-C1/C2。
+3. 严禁把带 ATTRIBUTION_GUARD (possible_text_sources) 的上游 agent 派单文本记为真人原创 D1-C1/C2。
 
 二、13 条原子题三档判定锚点（STRONG=1.0 / BASIC=0.5 / FAIL=0.0）
 - **D1-C1（目标与完成态清晰，触发 framing_request）**：
@@ -335,7 +335,7 @@ def _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted
     if session_view.source_blind_spots:
         parts.append(f"采集盲区提示: {', '.join(session_view.source_blind_spots)}")
     if cutoff_idx in session_view.project_openings:
-        parts.append("来源边界：当前 Claude Project 的历史指令未导出。仅按独立可见的真人委托评 D1。"
+        parts.append("来源边界：当前 agent 的项目历史指令未导出。仅按独立可见的真人委托评 D1。"
                      "明确说明所要交付的对象、但选择标准较笼统，按 D1-C1 的 BASIC 锚点判；"
                      "不能仅凭未重述项目目标或红线判 FAIL，也不可猜测隐藏规则替人加分。"
                      "若已附材料，须区分已提交而正文未呈现与确实未提供；可见的真实风险与明确冲突仍按原标尺。")

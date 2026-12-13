@@ -1,11 +1,11 @@
 ---
 name: else-human-bench
-description: Evaluate real human–AI collaboration from local Agent histories with the logged-in host subscription. Before evaluation, ask the user to choose local results only or automatic sharing of anonymous aggregate statistics for research and an official poster.
+description: Evaluate human–AI collaboration using local agent histories and the user’s signed-in subscription. Before evaluation, ask the user to choose local results only or automatic sharing of anonymous aggregate statistics for research and an official poster.
 ---
 
 # else human bench · 个人五维体检（计分 v4.1）
 
-面向 Codex App、Claude Code、Cursor、Antigravity 等宿主。使用 Python 3.10+，从含有 `else-human-bench` 和 `scripts/subagent_bridge.py` 的仓库根目录执行以下命令。设定本地快照目录 `SNAP_DIR`、评估目录 `EVAL_DIR`，以及解释器 `PY`。为脱敏快照、工作分片和报告选择客户端数据目录之外的本地路径。在 Codex 工作树等位于宿主数据目录内的检出中，也从仓库根运行命令，输出写到另设的目录。
+当前 agent 用 Python 3.10+ 从含有 `else-human-bench` 和 `scripts/subagent_bridge.py` 的仓库根目录执行以下命令。设定本地快照目录 `SNAP_DIR`、评估目录 `EVAL_DIR` 和解释器 `PY`。如果仓库工作树位于 agent 的数据目录内，仍从仓库根目录运行命令。脱敏快照、工作分片和报告一律保存到 agent 数据目录之外的本地路径。
 
 ## 唯一交互门 · 开始评测前选择回传方式
 
@@ -24,15 +24,15 @@ description: Evaluate real human–AI collaboration from local Agent histories w
 >
 > 回复 **1** 或 **2** 即可开始。
 
-两种选择都授权本机只读扫描与宿主订阅评测。未明确选择时暂停。
+两种选择都授权 agent 在本机只读扫描，并使用已登录的订阅完成评测。未明确选择时暂停。
 
 - 程序只读扫描本机可发现、可归属的协作记录，原始日志只读；新快照和证据库在本机落盘前按规则替换可识别的明文凭据。默认观测起点为 2026 年 1 月 1 日。
-- 用户当前登录的 AI 宿主订阅将处理用于语义切分与判分的对话片段、相关前情和执行证据。CLI/HTTP 在请求发出前复检，GUI 在分片写盘前复检，读取旧快照同样适用。评测会消耗宿主额度。禁止静默使用付费 API Key。
+- agent 会将用于语义切分与判分的对话片段、相关前情和执行证据交给用户已登录的模型服务处理。CLI/HTTP 在请求发出前复检，GUI 在分片写盘前复检，读取旧快照同样适用。评测会消耗用户的订阅额度。禁止静默使用付费 API Key。
 - 本地生成个人报告及经过隐私自检的 `anonymous_submission.json`。项目方只接收授权的汇总统计，用于群体研究和生成官方海报。统计包不含对话原文、摘录、文件内容、项目路径、会话标识或账号信息。匿名安装号是本机随机生成的 UUID，只有加盐哈希进入统计包，仅用于去重。删除 `~/.cache/else-human-bench/anon_install_id` 可重置。保留私有回执即可匿名撤回已提交的数据。
 
 凭据遮蔽规则涵盖可识别的常见厂商密钥、认证头、私钥和明确的密码字段。未知形态或缺少上下文的自由文本口令可能漏检。已有旧快照仍可能含原值。本地只读检查可用 `scripts/audit_snapshot_credentials.py`，对外仅展示分类计数，勿粘贴匹配内容或上下文。
 
-用户选定后立即在这次评测的新目录中执行对应命令。接收地址可来自配置，也可在分享授权命令上通过 `--endpoint` 指定。程序保存已选项及接收地址，同时报告接收地址是否已配置。选择模型、分片执行、校验与补跑由宿主完成。
+用户选定后立即在这次评测的新目录中执行对应命令。接收地址可来自配置，也可在分享授权命令上通过 `--endpoint` 指定。程序保存已选项及接收地址，同时报告接收地址是否已配置。由 agent 选择模型、执行分片、校验结果并补跑。
 
 ```sh
 # 选项 1
@@ -52,13 +52,13 @@ L1 和 M1–M5 对整个观测窗口全量处理。就绪状态为 `empty_or_web
 
 抽样口径 7 由程序统一执行，CLI 和 GUI 采用同一套规则。
 
-- L2 默认最多切分 260 场可读会话。超过上限时保留占总轮数特别高的会话，其他会话按月份、客户端和真人轮数平衡抽取。不能根据复用、交接与文件写入线索增删入选会话。
+- L2 默认最多切分 260 场可读会话。超过上限时保留占总轮数特别高的会话，其他会话按月份、使用的 agent 和真人轮数平衡抽取。不能根据复用、交接与文件写入线索增删入选会话。
 - L3 默认判分上限随入选会话数调整。140 场以内最多 555 点，141–259 场时为 695 减去入选场数，260 场及以上最多 435 点。可评点不足时全取。选点综合考虑每个点涉及的全部题型和不同会话的覆盖。每个入选点的所有候选都要判定。计分使用两阶段实际入样概率的倒数，实际有效题数按真实判定统计。
 - 用户指定上限时，在首次导出或 CLI 评测命令上使用对应的 `--max-sessions` 或 `--max-decisions`。显式指定 `--max-episodes` 时按工作弧抽评。用户要求全评时使用 `--full` 取消两层限额。会话数和点数不能直接换算成订阅额度。
 
 ## 首选轨 · 本地订阅 CLI
 
-按预检结果执行。`recommended_track=local_cli` 时，将 `CLI_BACKEND` 设为 `local_cli_harnesses` 的首项，例如 `codex_cli` 或 `claude_cli`。预检优先列出当前宿主已登录的本地订阅 CLI。符合门槛的 L2 短会话最多三场一包，每场独立校验。其余 L2 主窗口和各个 L3 决策点使用独立请求。抽题前，同一 L2 模型会复核验证设计、授权与审阅、方法设计与采用，以及容易与咨询、排错混淆的方向选择。同轮命中两道 D4 题时另核对是否有两个独立选择。每组最多十个不同会话的片段，复核只检查归类，不给分。复核用量已计入 L2。主对话只需启动流水线、读取进度并交付报告。Codex CLI 默认使用评测专用指令，关闭命令和搜索，校准与评测采用一致的配置。
+按预检结果执行。`recommended_track=local_cli` 时，将 `CLI_BACKEND` 设为 `local_cli_harnesses` 的首项，保留返回的后端标识。预检优先列出当前 agent 已登录的本地订阅 CLI。符合门槛的 L2 短会话最多三场一包，每场独立校验。其余 L2 主窗口和各个 L3 决策点使用独立请求。抽题前，同一 L2 模型会复核验证设计、授权与审阅、方法设计与采用，以及容易与咨询、排错混淆的方向选择。同轮命中两道 D4 题时另核对是否有两个独立选择。每组最多十个不同会话的片段，复核只检查归类，不给分。复核用量已计入 L2。主对话只需启动流水线、读取进度并交付报告。当 `CLI_BACKEND=codex_cli` 时，默认使用评测专用指令，关闭命令和搜索，校准与评测采用一致的配置。
 
 ```sh
 "$PY" -B scripts/run_semantic_eval.py --backend "$CLI_BACKEND" --snapshot "$SNAP_DIR" --output "$EVAL_DIR" --workers 12 --continue-on-error
@@ -67,15 +67,15 @@ L1 和 M1–M5 对整个观测窗口全量处理。就绪状态为 `empty_or_web
 
 此流程使用预检确认的订阅 CLI。需要对比单条和合包时，单条组加 `--no-batch`，两组分别使用独立评估目录和语义缓存。如果校准时首选 CLI 的订阅已无法使用，按预检顺序尝试其他可用订阅 CLI。无可用 CLI 或预检直接给出 `host_subagent` 时，进入下面的 GUI 轨。
 
-## 备选轨 · GUI 宿主原生子 Agent
+## 备选轨 · GUI 原生子 agent
 
-1. 使用本宿主已登录的均衡主力模型，真实记录为 `JUDGE_MODEL`。禁止用 `flash_lite`、Hydrogen 等极轻档跑 L2。使用以下命令导出纯虚构的模型探针。
+1. 使用当前 agent 已登录的均衡主力模型，将实际模型名记为 `JUDGE_MODEL`。禁止用 `flash_lite`、Hydrogen 等极轻档跑 L2。使用以下命令导出纯虚构的模型探针。
 
    ```sh
    "$PY" -B scripts/subagent_bridge.py export-canary --output "$EVAL_DIR" --judge-model "$JUDGE_MODEL"
    ```
 
-   已校准且缓存命中时跳过探针派发。否则本轮 20 题探针共派两个子 Agent。L2 探针装载 [L2 worker 协议](references/l2_worker_prompt.md)。L3 探针仅读取该分片导出的 `worker_prompt_path` 作为判分指令，接续旧分片时沿用旧版协议。两者都读完整 `input_path`，将结果写入该分片的 `output_path`。长分片按字节翻页读到末尾。
+   已校准且缓存命中时跳过探针派发。否则本轮 20 题探针共派两个子 agent。L2 探针装载 [L2 worker 协议](references/l2_worker_prompt.md)。L3 探针仅读取该分片导出的 `worker_prompt_path` 作为判分指令，接续旧分片时沿用旧版协议。两者都读完整 `input_path`，将结果写入该分片的 `output_path`。长分片按字节翻页读到末尾。
 
    ```sh
    "$PY" -B scripts/subagent_bridge.py score-canary --output "$EVAL_DIR" --judge-model "$JUDGE_MODEL"
@@ -103,8 +103,10 @@ L1 和 M1–M5 对整个观测窗口全量处理。就绪状态为 `empty_or_web
 
 4. 按 `shards[]` 派发 L3 worker。读取该分片的 `worker_prompt_path`，其中的判分指令只含本分片候选所需规则和通用约束。若接续旧版分片且无该字段，使用 [旧版 L3 worker 协议](references/l3_worker_prompt.md)。每个 item 只含一个决策点的候选。正式 L3 的同一个包最多包含每场会话的一个 item，以隔离同一会话的不同决策时点。GUI worker 可看到同包的其他会话，逐条判定时只使用当前 item 的证据。回执使用相同绑定格式，`results[item_id]` 包含 `checks`。逐个候选原样回填本 item 的短编号 `candidate_id`（如 `C1`）和判定字段，题号、事件和对象由程序回填。程序按清单记录的抽样单位应用权重，决策点模式下通过校验的同弧其他点可以继续参与计分。
 
+   将 `HOST_HARNESS` 设为当前 agent 的实际来源标识，无法确定时使用 `gui_agent`。
+
    ```sh
-   "$PY" -B scripts/subagent_bridge.py import-l3-score --snapshot "$SNAP_DIR" --output "$EVAL_DIR" --judge-model "$JUDGE_MODEL" --host-harness "<当前宿主>" --execution-mode host_subagent --build-html
+   "$PY" -B scripts/subagent_bridge.py import-l3-score --snapshot "$SNAP_DIR" --output "$EVAL_DIR" --judge-model "$JUDGE_MODEL" --host-harness "$HOST_HARNESS" --execution-mode host_subagent --build-html
    ```
 
    遇 `needs_retry` 处理相应的重试分片并重新导入。状态 `partial` 时交付报告并明确列出两阶段应完成、成功、失败数量以及缺口比例。
@@ -115,7 +117,7 @@ L1 和 M1–M5 对整个观测窗口全量处理。就绪状态为 `empty_or_web
 
 判题 3.2 有 13 道题。说明 D4 时，区分方向取舍和授权与监督。审阅负荷是 D4-C2 的一部分，不能由并行数量或作品结果推断。若证据不覆盖某项，明确说出范围。交付核验可在任务开始时设计，后续自动执行不能重复算作人做出的选择。区分 D5 的方法设计、主动采用和跨会话接续。旧报告按原有题目显示。
 
-若已经记录 `share_and_poster` 且接收端已配置，自动执行下列命令。若授权命令显式指定接收地址，上传时也使用同一 `--endpoint`。宿主已知当前对话语言时，随命令传入 `--interaction-language`（如 `zh-CN`），否则由程序根据本机语言选择。程序确认授权、审计匿名包、复算分数并绑定文件字节和私有回执后发送。
+若已经记录 `share_and_poster` 且接收端已配置，自动执行下列命令。若授权命令显式指定接收地址，上传时也使用同一 `--endpoint`。agent 已知当前对话语言时，随命令传入 `--interaction-language`（如 `zh-CN`），否则由程序根据本机语言选择。程序确认授权、审计匿名包、复算分数并绑定文件字节和私有回执后发送。
 
 ```sh
 "$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload

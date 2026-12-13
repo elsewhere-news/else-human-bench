@@ -2,7 +2,7 @@
 """Compare event routing and fixed or end-to-end judgements on fictional choices.
 
 A dry run validates the fixture and performs no model calls. An explicit --live
-uses the logged-in Codex subscription with no tools, API keys or real sessions.
+uses the logged-in agent subscription (backend `codex_cli`) with no tools, API keys or real sessions.
 Expectations and scenario names never enter the worker input. Unlisted events
 are unlabelled, not negatives. These pairs are distinct from startup canaries.
 """
@@ -178,14 +178,14 @@ def compare_panel(panel, backend, cache, pool, digest, *, end_to_end=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Use the logged-in Codex subscription for fictional cases")
+    parser.add_argument("--live", action="store_true", help="Use the logged-in agent subscription for fictional cases")
     parser.add_argument("--model", help="Explicit subscription model for --live")
     parser.add_argument("--effort", choices=("low", "medium"), default="low")
     parser.add_argument("--panel", choices=("development", "holdout", *EXTRA_PANELS), default="development")
     parser.add_argument("--end-to-end", action="store_true", help="Grade actual L2 candidates at the chosen cutoff")
     parser.add_argument("--output", type=Path, help="Directory for this panel's local receipt and checkpoint cache")
     parser.add_argument("--workers", type=int, default=3)
-    parser.add_argument("--standard", action="store_true", help="Use the standard Codex worker profile")
+    parser.add_argument("--standard", action="store_true", help="Use the standard agent worker profile")
     args = parser.parse_args()
     panel = [row for group, row in samples() if group == args.panel]
     for row in panel:

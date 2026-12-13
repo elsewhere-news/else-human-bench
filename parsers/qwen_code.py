@@ -1,4 +1,4 @@
-"""Qwen Code ChatRecord JSONL. Source: QwenLM/qwen-code 04942896, chatRecordingService.ts."""
+"""ChatRecord JSONL for the CLI agent. Source: QwenLM/qwen-code 04942896, chatRecordingService.ts."""
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit

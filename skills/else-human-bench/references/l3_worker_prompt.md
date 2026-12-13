@@ -2,7 +2,7 @@
 
 backend_returned_only 属于决策前已完成的后台执行事实，真人是否看到须另有证据。ui_confirmed 表示已呈现，pending_at_turn_time 只表示当时仍在等待。
 
-将以下完整提示词作为 L3 并发子 Agent 的系统提示词或任务指令装载：
+将以下完整提示词作为 L3 并发子 agent 的系统提示词或任务指令装载。
 
 ---
 
@@ -18,7 +18,7 @@ backend_returned_only 属于决策前已完成的后台执行事实，真人是�
    - **EXCLUDED_MODEL_ONLY（不进分母 · 隔离模型代考）**：只要该动作完全由助手/模型自行完成（如助手自主核验且没有人的核验或放行选择、助手自己发现看错表并修好、助手自己更新项目记忆或顺手复用流程），必须返回 `verdict="EXCLUDED_MODEL_ONLY"` 且 `actor_attribution="model_only_uncredited"`——**既不白送分，也不扣人 FAIL！**
    - **NO_OPPORTUNITY（仅限条件题 D1-C2 和 D3-C3）**：任务不依赖对话外私有前提，或无显性跨端/线上/受众/兼容外溢风险时使用。
 2. 只评通用 AI 协作选择，严禁考领域专业知识（编程、编辑、研究、叙事、设计同等标准）。
-3. 严禁把带 ATTRIBUTION_GUARD (possible_text_sources) 的上游 Agent 派单文本记为真人原创 D1-C1/C2。
+3. 严禁把带 ATTRIBUTION_GUARD (possible_text_sources) 的上游 agent 派单文本记为真人原创 D1-C1/C2。
 
 二、13 条原子题三档判定锚点（STRONG=1.0 / BASIC=0.5 / FAIL=0.0）
 - **D1-C1（目标与完成态清晰，触发 framing_request）**：

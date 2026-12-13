@@ -665,10 +665,10 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
         f"- **覆盖范围**：{cov['sessions_evaluated']} 场会话，{cov['total_turns']} 轮（可读 {cov['scorable_turns']} 轮，物理缺日志隔离 {cov['unscorable_evidence_gap_turns']} 轮，有效考题 `N = {comp['total_valid_checks']}`，隔离纯模型代考 `{cov['excluded_model_only_checks']}` 题）",
     ]
     if cov.get("input_limit_turns") and not sampling_line:
-        lines.append(f"- 完整单轮输入超过宿主上限：{cov['input_limit_turns']} 轮未评分。完整的脱敏文本保留于本地快照，L2 记录含实测长度。")
+        lines.append(f"- 完整单轮输入超过 agent 上限：{cov['input_limit_turns']} 轮未评分。完整的脱敏文本保留于本地快照，L2 记录含实测长度。")
     if cov.get("claude_blind_openings"):
         excluded = cov["project_blind_excluded_candidates"]
-        lines.append(f"- Claude 开场语境有采集盲区 {cov['claude_blind_openings']} 轮。"
+        lines.append(f"- agent 开场语境有采集盲区 {cov['claude_blind_openings']} 轮。"
                      f"按来源证据排除 D1-C1 {excluded['D1-C1']} 个、D1-C3 {excluded['D1-C3']} 个候选；"
                      "仅统计 L2 实际提出且被过滤的机会。")
     if sampling_line:

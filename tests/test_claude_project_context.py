@@ -83,7 +83,7 @@ class ProjectCoverage(unittest.TestCase):
         self.assertNotIn("D1-C1", [c["check_id"] for c in build_candidate_checks(view, ep)])
         report = aggregate_scores([{"session_key": view.session_key, "episodes": [ep]}], [])
         self.assertEqual(report["composite"]["total_valid_checks"], 0)
-        self.assertIn("Claude 开场语境", render_profile_markdown(report))
+        self.assertIn("agent 开场语境", render_profile_markdown(report))
         submission = build_anonymous_submission(report, [], [])
         cov = submission["capability_profile"]["coverage"]
         self.assertEqual(cov["project_blind_excluded_candidates"], {"D1-C1": 1, "D1-C3": 1})
@@ -111,7 +111,7 @@ class ProjectCoverage(unittest.TestCase):
         view = view_of(sample("请按这份材料做一份展示图", attached=True))
         ep = events(view)
         prompt, _ = _render_episode_prompt(view, ep, ep["candidate_checks"])
-        self.assertIn("来源边界：当前 Claude Project 的历史指令未导出", prompt)
+        self.assertIn("来源边界：当前 agent 的项目历史指令未导出", prompt)
         self.assertNotIn("程序不能将这个模型自由生成的判断", prompt)
 
     def test_later_human_choice_and_other_clients_stay_eligible(self):

@@ -154,7 +154,7 @@ def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1
     card["使用规模"]["L1 解析口径版本"] = l1_revision
     codex_formats = Counter(s.get("source_format") or "unknown" for s in sessions if s["client"] == "codex")
     if codex_formats:
-        card["使用规模"]["Codex 会话读取方式"] = {CODEX_SOURCE_LABELS.get(k, k): n for k,n in sorted(codex_formats.items())}
+        card["使用规模"]["agent 会话读取方式（rollout 与 SQLite）"] = {CODEX_SOURCE_LABELS.get(k, k): n for k,n in sorted(codex_formats.items())}
     historical = raw["M1"]["token_usage"]["pricing_catalog"]["method"] == "native-api-historical-usd-v1"
     if historical:
         source = "调用时的原厂标准 API 历史价"

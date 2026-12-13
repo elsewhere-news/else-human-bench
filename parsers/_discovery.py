@@ -291,7 +291,7 @@ def _rollout(path,audit):
     try:
         m=codex._meta(path)
     except (KeyError, AttributeError) as error:
-        raise ValueError("Invalid Codex rollout header") from error
+        raise ValueError("Invalid agent rollout header") from error
     if not m or codex._source_class(m):
         return
     sid=m.get("id") or m.get("session_id")

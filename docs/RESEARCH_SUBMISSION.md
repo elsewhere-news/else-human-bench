@@ -25,7 +25,7 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 
 ## 取图与撤回
 
-前置授权为 `share_and_poster` 时，成功上传后会自动领取 `else-human-bench-poster.png`。宿主可传入 `--interaction-language`，缺省时使用本机语言。私有回执文件存放在统计包旁，供上传器读取。保留 `anonymous_submission.json` 和对应本地回执，可单独重试取图或撤回，必要时附提交时使用的 `--endpoint`。
+前置授权为 `share_and_poster` 时，成功上传后会自动领取 `else-human-bench-poster.png`。agent 可传入 `--interaction-language`，缺省时使用本机语言。私有回执文件存放在统计包旁，供上传器读取。保留 `anonymous_submission.json` 和对应本地回执，可单独重试取图或撤回，必要时附提交时使用的 `--endpoint`。
 
 ```sh
 python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --fetch-poster
@@ -41,9 +41,9 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 | 数据组 | 保留的内容 |
 | --- | --- |
 | 提交信息 | 一次提交的随机编号、格式和测量版本、可选的抽样口径版本、观察窗口月份和实际跨度、可选的安装去重哈希 |
-| 评测器 | 公开宿主和规范化模型标签、推理档、执行方式、校准状态和探针汇总 |
+| 评测器 | agent 的公开标识和规范化模型标签、推理档、执行方式、校准状态和探针汇总 |
 | 协作行为 | 工作片段与事件的实测及加权计数、各题实测及加权档位、权重平方和、覆盖及执行状态 |
-| 使用统计 | 已观测的 M1–M5 汇总及其分母，含 M1 客户端汇总和 Token 记录覆盖 |
+| 使用统计 | 已观测的 M1–M5 汇总及其分母，含 M1 按 agent 汇总的用量和 Token 记录覆盖 |
 
 一份提交及其重试复用同一个编号。匿名安装号由本机随机生成，统计包只带盐化 SHA-256。它不读取硬件或账号信息，删掉 `~/.cache/else-human-bench/anon_install_id` 即可重置。CLI 生成包时可用 `--no-install-id` 省略该标识。包含去重哈希的完整统计包在落盘前通过契约校验与隐私自检。
 

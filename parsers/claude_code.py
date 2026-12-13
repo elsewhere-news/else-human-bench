@@ -1,4 +1,4 @@
-"""Claude Code JSONL adapter. Human turns, tool receipts, and streaming usage have different IDs."""
+"""Project transcript JSONL adapter. Human turns, tool receipts, and streaming usage have different IDs."""
 import hashlib
 import re
 from collections import defaultdict
@@ -54,7 +54,7 @@ def _internal_user_event(row):
 
 
 def _set_call_runs(calls, declarations, receipts, audit):
-    """A Claude prompt spans multiple API requests. The result row identifies its prompt."""
+    """An agent prompt spans multiple API requests. The result row identifies its prompt."""
     for cid, observations in receipts.items():
         if cid not in calls:
             continue

@@ -465,4 +465,4 @@ def assets(sessions, home):
                                             "forced_rate_limit_resumes_excluded":len(forced_sessions),
                                             "unknown_sessions":len(sessions)-len(forced_sessions)-len(handoff_known)},
             "codify_to_reuse_conversion":_followup(sessions, writes, reads),
-            "method":"按独立材料及独立会话统计。明确指定和实际读取/执行的回执分开。自动注入排除。仅在有发起证据时区分人或 Agent 的选择。接续需可核对的真人明确引用，普通读取和限流续跑另处置。"}
+            "method":"按独立材料及独立会话统计。明确指定和实际读取/执行的回执分开。自动注入排除。仅在有发起证据时区分人或 agent 的选择。接续需可核对的真人明确引用，普通读取和限流续跑另处置。"}

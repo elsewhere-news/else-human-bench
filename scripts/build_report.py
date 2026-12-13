@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
+from pipeline.validate import agent_labels
 from semantic.submission import load_bound_snapshot
 from semantic.scoring import (
     ACTION_LABELS, action_notes,
@@ -29,22 +30,6 @@ from semantic.scoring import (
     sampling_description,
     sampling_design_label,
 )
-
-CLIENT_LABELS = {
-    "codex": "Codex",
-    "claude_code": "Claude Code",
-    "kimi_code": "Kimi Code",
-    "claude_chat": "Claude 网页版",
-    "chatgpt": "ChatGPT 网页版",
-    "antigravity_app": "Antigravity",
-    "qclaw": "QClaw",
-    "claude_cowork": "Claude Cowork",
-    "opencode": "OpenCode",
-    "cue": "Cue",
-    "deepseek_dsh": "DeepSeek",
-    "manus": "Manus",
-    "gemini_desktop": "Gemini 桌面端",
-}
 
 CHECK_COACHING = {
     "D1-C1": {
@@ -306,13 +291,14 @@ def _compute_breakdowns(eval_dir: Path, snap_dir: Path | None) -> dict:
                     ai_select[v] += 1
 
     client_rows = []
+    labels = agent_labels(set(by_client) | {key[0] for key in sess_meta})
     for cl, st in sorted(by_client.items(), key=lambda kv: -(kv[1]["s"] + kv[1]["b"] + kv[1]["f"])):
         n = st["s"] + st["b"] + st["f"]
         score = (st["points"] / st["weight"] * 100.0) if n else None
         client_rows.append(
             {
                 "client": cl,
-                "label": CLIENT_LABELS.get(cl, cl),
+                "label": labels[cl],
                 "sessions": st["sess"],
                 "turns": st["turns"],
                 "n": n,
@@ -499,14 +485,14 @@ def _svg_client_fairness(clients: list[dict]) -> str:
     height = pad_t + row_h * len(major) + 10
 
     lines = [
-        f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="各客户端实测题目加权均分" '
+        f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="各来源实测题目加权均分" '
         f'style="display:block;max-width:{width}px;height:auto;">'
     ]
     for idx, c in enumerate(major):
         y = pad_t + idx * row_h + 6
         is_web = c["client"] in {"claude_chat", "chatgpt"}
         fill = "#0D9488" if is_web else "#3B82F6"
-        tag = "纯网页" if is_web else "CLI/Agent"
+        tag = "（网页）" if is_web else ""
         bw = c["score"] / 100.0 * chart_w
         lines.append(
             f'<text x="0" y="{y + 13}" font-size="12.5" font-weight="600" fill="#18181B">'
@@ -516,7 +502,7 @@ def _svg_client_fairness(clients: list[dict]) -> str:
         lines.append(f'<rect x="{pad_l}" y="{y}" width="{bw:.1f}" height="17" rx="4" fill="{fill}"/>')
         lines.append(
             f'<text x="{pad_l + chart_w + 10}" y="{y + 13}" font-size="12" fill="#27272A">'
-            f'<tspan font-weight="700">{c["score"]:.1f}%</tspan> · {c["n"]:,} 题 ({tag})</text>'
+            f'<tspan font-weight="700">{c["score"]:.1f}%</tspan> · {c["n"]:,} 题{tag}</text>'
         )
     lines.append("</svg>")
     return "\n".join(lines)
@@ -1283,10 +1269,10 @@ def render_html(data: dict, *, title: str = "2026 年度 AI 协作能力报告")
   </section>
 
   <section>
-    <h2><span class="sec-num">06</span>按客户端和月份查看实测题目</h2>
-    <h3>客户端分布</h3>
+    <h2><span class="sec-num">06</span>按来源和月份查看实测题目</h2>
+    <h3>agent 来源分布</h3>
     <p>
-      以下均分按题目加权汇总，综合分则先按维度汇总。各组任务和题型构成可能不同，分差无法单独证明客户端偏差或能力变化。
+      多个 agent 按本次记录的来源代码顺序编号。下列均分按题目加权，综合分则先按维度汇总。各组任务和题型构成可能不同，单凭分差无法判断来源偏差或能力变化。
     </p>
     {_svg_client_fairness(clients)}
 

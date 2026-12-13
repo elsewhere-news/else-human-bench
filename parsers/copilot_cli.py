@@ -1,4 +1,4 @@
-"""GitHub Copilot CLI events.jsonl; protocol github/copilot-sdk bfdaceb1 (session-events.ts)."""
+"""CLI agent events.jsonl per github/copilot-sdk bfdaceb1 (session-events.ts)."""
 from collections import defaultdict
 from pathlib import Path
 
@@ -139,7 +139,7 @@ class _State:
             count(self.audit,"tool_calls_without_time")
         if not isinstance(cid,str) or cid in self.calls or not isinstance(name,str) or not owner:
             return
-        # Copilot file tools use path; CLI "view" and "create" are concrete
+        # File tools use path. CLI "view" and "create" are concrete
         # file operations. Preserve native tool names after normalizing targets.
         normalized = {"create":"Write","view":"Read"}.get(name,name)
         step = make_step(normalized,args,ts,self.cwd,cid)

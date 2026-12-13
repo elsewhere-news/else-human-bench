@@ -59,7 +59,7 @@ class CodexJudgeProfileTests(unittest.TestCase):
 
     def test_opt_in_never_routes_to_other_hosts_or_paid_api(self):
         for backend, paid in (("auto", True), ("claude_cli", False), ("openai_http", False)):
-            with self.assertRaisesRegex(ValueError, "Codex subscription"):
+            with self.assertRaisesRegex(ValueError, "--backend codex_cli"):
                 resolve_routed_backends(backend=backend, allow_paid_api=paid, codex_judge_only=True)
 
     @patch("semantic.model_router.subscription_cli_ready", return_value=True)

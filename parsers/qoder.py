@@ -1,4 +1,4 @@
-"""Qoder IDE's session_meta / user / assistant / progress transcript (Qoder Hooks spec)."""
+"""IDE agent transcript with session_meta, user, assistant and progress events."""
 import json
 from pathlib import Path
 
@@ -75,7 +75,7 @@ def read_discovered(path, audit):
                     if ts:
                         step["ended_at"] = ts
                         observed_until(owner, ts)
-                # The Qoder spec distinguishes user prompts from result envelopes.
+                # The hooks protocol distinguishes user prompts from result envelopes.
                 # Treat any incidental text alongside a receipt as tool data.
                 continue
             if row.get("isMeta") or row.get("isCompactSummary"):
