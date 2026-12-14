@@ -658,11 +658,11 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
     cal_suffix = f"（校准状态：`{cal_status}`）" if cal_status else ""
     sampling_line = sampling_description(report)
     lines = [
-        "# else human bench · 个人五维 AI 协作体检表（三档制）",
+        "# else human bench · 个人 AI 协作报告",
         "",
-        f"- **评估口径**：L2 v{report['l2_spec_version']} / L3 v{report['l3_rubric_version']} / 计分 v{report['scoring_version']} / {sampling_design_label(report)}（`高阶=1.0 / 及格=0.5 / 失败=0.0`，纯模型行为隔离不进分母）",
+        f"- **评估口径**：L2 v{report['l2_spec_version']} / L3 v{report['l3_rubric_version']} / 计分 v{report['scoring_version']} / {sampling_design_label(report)}（`高阶=1.0 / 基础=0.5 / 未达要求=0.0`，模型独立完成的动作不计分）",
         f"- **评判模型**：`{report['judge_model']}`{cal_suffix}",
-        f"- **覆盖范围**：{cov['sessions_evaluated']} 场会话，{cov['total_turns']} 轮（可读 {cov['scorable_turns']} 轮，物理缺日志隔离 {cov['unscorable_evidence_gap_turns']} 轮，有效考题 `N = {comp['total_valid_checks']}`，隔离纯模型代考 `{cov['excluded_model_only_checks']}` 题）",
+        f"- **覆盖范围**：{cov['sessions_evaluated']} 场会话，{cov['total_turns']} 轮（可读 {cov['scorable_turns']} 轮，缺少可读内容 {cov['unscorable_evidence_gap_turns']} 轮，有效考题 `N = {comp['total_valid_checks']}`，排除纯模型行为 `{cov['excluded_model_only_checks']}` 题）",
     ]
     if cov.get("input_limit_turns") and not sampling_line:
         lines.append(f"- 完整单轮输入超过 agent 上限：{cov['input_limit_turns']} 轮未评分。完整的脱敏文本保留于本地快照，L2 记录含实测长度。")
@@ -679,7 +679,7 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
         "",
         "## 一、五维能力画像",
         "",
-        "| 维度 | 名称 | 展示读数 | 高阶 / 及格 / 失败（总） | 说明 |",
+        "| 维度 | 名称 | 展示读数 | 高阶 / 基础 / 未达要求（总） | 说明 |",
         "|---|---|---|---:|---|",
     ])
     for dim_id in ("D1", "D2", "D3", "D4", "D5"):
@@ -699,15 +699,16 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
         if credit_note and comp["final_score_pct"] is not None:
             notes.append(credit_note)
         note = "，".join(notes)
+        display = d["display"].replace("及格", "基础").replace("失败", "未达要求")
         lines.append(
-            f"| **{dim_id}** | {d['name']} | **{d['display']}** | {d['strong']} / {d['basic']} / {d['fail']}（{d['n']}） | {note} |"
+            f"| **{dim_id}** | {d['name']} | **{display}** | {d['strong']} / {d['basic']} / {d['fail']}（{d['n']}） | {note} |"
         )
 
     lines.extend(["", "## 二、综合参考分与覆盖进度", ""])
     if comp["final_score_pct"] is None:
         lines.append(f"- 综合分暂缺。{graduation_description(comp)}")
     elif comp["graduation_status"] == "graduated":
-        lines.append(f"- 五维等权综合分 **{comp['final_score_pct']:.2f}%**，已毕业。")
+        lines.append(f"- 五维等权综合分 **{comp['final_score_pct']:.2f}%**，五维样本覆盖达标。")
     else:
         lines.append(f"- 综合参考分 **{comp['final_score_pct']:.2f}%**。{graduation_description(comp)}")
     if comp["final_score_pct"] is not None:
@@ -717,7 +718,7 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
     if report.get("action_evidence"):
         lines.extend(["", "### 具体选择的证据", "",
                       "下列是已有题目的分项计数。同一选择只计一次，机器自动执行不增加次数。",
-                      "", "| 题号 | 人的选择 | 可评 | 抽中 | 实测 | 来自会话 | 高阶 / 及格 / 失败 |",
+                      "", "| 题号 | 人的选择 | 可评 | 抽中 | 实测 | 来自会话 | 高阶 / 基础 / 未达要求 |",
                       "|---|---|---:|---:|---:|---:|---:|"])
         for action in ACTION_LABELS:
             row = report["action_evidence"][action]
@@ -728,10 +729,10 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", *("- " + note for note in action_notes(report))])
 
     if report["top_weaknesses"]:
-        lines.extend(["", "## 三、按实测失败次数列出的复核样例", ""])
+        lines.extend(["", "## 三、按未达要求次数列出的复核样例", ""])
         for w in report["top_weaknesses"]:
             lines.append(
-                f"- **{w['check_id']} {w['name']}**（得分 `{w['score_pct']:.1f}%`｜高阶 {w['strong_count']} / 及格 {w['basic_count']} / 失败 {w['fail_count']}）"
+                f"- **{w['check_id']} {w['name']}**（得分 `{w['score_pct']:.1f}%`｜高阶 {w['strong_count']} / 基础 {w['basic_count']} / 未达要求 {w['fail_count']}）"
             )
             for case in w["sample_cases"][:2]:
                 lines.append(
