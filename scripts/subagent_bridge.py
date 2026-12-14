@@ -95,7 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     p_sc3.add_argument("--host-harness", default="gui_agent")
     p_sc3.add_argument("--execution-mode", default="host_subagent")
     p_sc3.add_argument("--allow-partial", action="store_true")
-    p_sc3.add_argument("--build-html", action="store_true", help="Also generate shareable self-contained HTML report")
+    p_sc3.add_argument("--build-html", action="store_true", help="Generate the local personal HTML report")
+    p_sc3.add_argument("--export-review", action="store_true",
+                       help="Offer one short explanation request after the local report is saved")
     p_sc3.add_argument("--no-install-id", action="store_true", help="Omit the anonymous installation deduplication hash")
 
     args = parser.parse_args(argv)
@@ -197,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
                     str(args.snapshot),
                     "--html-out",
                     str(html_out),
+                    *(["--export-review"] if args.export_review else []),
                 ],
                 capture_output=True,
                 text=True,
@@ -204,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             if proc.returncode == 0:
                 res["html_report_path"] = str(html_out)
+                if args.export_review and "review_prompt_ready" in proc.stdout.splitlines():
+                    res["review_prompt_path"] = str(args.output / "report_review_prompt.json")
             else:
                 res["html_report_error"] = redact_text((proc.stderr or proc.stdout).strip())[:300]
 

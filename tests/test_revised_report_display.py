@@ -52,7 +52,7 @@ class RevisedReportDisplayTests(unittest.TestCase):
         page = render_html(data)
         self.assertNotRegex(page, r"(?i)codex|claude[ _]code|antigravity")
         for i in range(1, 4):
-            self.assertIn(f"agent {i}</text>", page)
+            self.assertIn(f"<td>agent {i}</td>", page)
 
     def test_sampling_version_is_shown_only_when_recorded(self):
         cases = [

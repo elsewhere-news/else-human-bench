@@ -13,3 +13,7 @@ anonymous_submission.json
 .research-upload-*
 .research-consent.json
 .research-authorized-receipt.json
+.report-review*.json
+report_review_prompt.json
+report_review_reply.json
+else-human-bench*report.html
