@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""else human bench · Local collaboration telemetry with dated public model prices."""
+"""Summarize local agent sessions and estimate the equivalent cost at historical API rates.
+For a five-dimensional assessment of how you use AI, see the project README on GitHub.
+"""
 import sys
 if sys.version_info < (3, 10):
     raise SystemExit("else human bench needs Python 3.10 or later.")
@@ -246,9 +248,9 @@ def publish_report(destination, sessions, audit, coverage, undated, unattributed
 
 def main(argv=None, *, l1_only_default=False, portable=False):
     parser = RedactingArgumentParser(prog="else-human-bench",
-        description="Local L1 log parsing and deduplication (offline)." if l1_only_default else __doc__)
+        description="Read and deduplicate local agent sessions offline." if l1_only_default else __doc__)
     parser.add_argument("--l1-only", action="store_true", default=l1_only_default,
-                        help="Publish only L1 cleaned sessions, coverage and evidence. Fully offline.")
+                        help="Save only the cleaned sessions, coverage and evidence. Runs offline.")
     parser.add_argument("--home", type=Path, default=Path.home(), help="User home containing client log directories")
     parser.add_argument("--source", action="append", default=[], type=Path, help="Additional transcript file or store directory; repeat as needed")
     parser.add_argument("--logical-home", type=Path, help="Original home path when reading a frozen copy")

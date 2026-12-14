@@ -143,6 +143,8 @@ class PreflightAndShardPackingTests(unittest.TestCase):
             r_low = preflight_snapshot(s_low)
             self.assertEqual(r_low["readiness_status"], "low_log_warning")
             self.assertEqual(r_low["recommended_track"], "local_cli")
+            self.assertIn("1 场会话、2 轮对话", r_low["friendly_message_zh"])
+            self.assertIn("样本不足", r_low["friendly_message_zh"])
 
             # 4. Capture-degraded (>30% metadata_only turns) -> capture_degraded
             s_deg = t / "snap_deg"
@@ -161,6 +163,8 @@ class PreflightAndShardPackingTests(unittest.TestCase):
             self.assertEqual(r_deg["readiness_status"], "capture_degraded")
             self.assertGreater(r_deg["gap_ratio"], 0.30)
             self.assertEqual(r_deg["recommended_track"], "local_cli")
+            self.assertIn("12 轮对话中有 6 轮", r_deg["friendly_message_zh"])
+            self.assertIn("本次不计算综合分", r_deg["friendly_message_zh"])
 
             # 5. Ready snapshot (>=5 scorable sessions & >=10 scorable turns) -> ready
             s_ok = t / "snap_ok"

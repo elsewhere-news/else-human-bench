@@ -177,7 +177,7 @@ def preflight_snapshot(
             "local_cli_harnesses": [],
             "recommended_track": "stop_friendly_notice",
             "friendly_message_zh": (
-                "本机没有找到可读的 agent 会话记录。无需手动导出。用本机的 agent 协作一段时间后，可以再试一次。"
+                "没有找到本次扫描生成的 agent 会话记录，暂时无法评测。请确认扫描已完成，且使用了对应的结果目录。"
             ),
         }
 
@@ -196,25 +196,25 @@ def preflight_snapshot(
     if scorable_sessions == 0:
         status = "empty_or_web_only"
         msg = (
-            "本机只找到空白记录或索引，没有可读的 agent 对话正文。等本机积累了可读记录后，可以再试一次。"
+            "本次扫描没有找到可供评测的 agent 对话内容。可以先查看 source_coverage.md，了解哪些记录能在本机读取。"
         )
     elif gap_ratio > CAPTURE_DEGRADED_GAP_RATIO:
         status = "capture_degraded"
         msg = (
-            f"共扫描到 {total_sessions} 场会话，但有 {gap_ratio*100:.1f}% 的轮次缺少本地正文（metadata_only），"
-            "触发采集残缺保护：可以继续看 M 层使用统计和可读片段反馈，但综合总分不会按新手扣分。"
+            f"共找到 {total_sessions} 场会话。{total_turns} 轮对话中有 {gap_turns} 轮缺少可读内容"
+            f"（{gap_ratio:.1%}），本次不计算综合分。仍可查看使用统计，并对可读片段继续评测。"
         )
     elif scorable_sessions < LOW_LOG_MIN_SCORABLE_SESSIONS or scorable_turns < LOW_LOG_MIN_SCORABLE_TURNS:
         status = "low_log_warning"
         msg = (
-            f"本机可读本地会话偏少（仅 {scorable_sessions} 场 / {scorable_turns} 轮可读发言）。"
-            "可以继续查看已观测维度；是否达到毕业门槛将在判分后按五维覆盖与实际题数确定。"
+            f"本次可读记录较少，共 {scorable_sessions} 场会话、{scorable_turns} 轮对话。"
+            "可以继续评测，但部分维度可能因样本不足而无法单独显示分数。"
         )
     else:
         status = "ready"
         msg = (
-            f"扫描就绪：共 {total_sessions} 场本地会话（可读 {scorable_sessions} 场 / {scorable_turns} 轮，"
-            f"覆盖 {len(clients_counts)} 个来源），可直接开始评测。"
+            f"从 {len(clients_counts)} 个来源找到 {total_sessions} 场会话，"
+            f"其中 {scorable_sessions} 场会话、{scorable_turns} 轮对话可供评测。"
         )
 
     cli_harnesses = []

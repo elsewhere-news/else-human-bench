@@ -1,17 +1,21 @@
-# 研究回传协议
+# else human bench · 匿名统计、官方海报与撤回
 
-开始读日志或运行评测前，用户须按[评测 Skill](../skills/else-human-bench/SKILL.md) 开头所列选项明确选择是否回传匿名统计。程序在本地生成个人结果与可核查的 `anonymous_submission.json`。经前置授权的统计包可用于群体研究和生成官方分享海报。
+开始读日志或运行评测前，你需要按[评测 Skill](../skills/else-human-bench/SKILL.md) 开头所列选项明确选择是否向「elsewhere」回传匿名统计。两种选择都会在本机生成个人报告和统计包 `anonymous_submission.json`。**在电脑上看到这个文件，不代表统计已经上传。**
 
-## 前置授权与上传
+无论是否回传，评测都需要把经复检的对话片段、必要的前情和工具执行信息交给你已登录的模型服务商处理。你选择回传后，「elsewhere」收到的是分数、题数、使用情况和评测覆盖等汇总统计，用于群体研究和生成官方海报。统计包不含对话原文或摘录、文件内容、项目路径、会话标识或账号信息。
 
-用户明确选择后，在评测目录中执行对应命令。
+**如需撤回，请保留原评测目录里的统计包和本地回执。** 可以使用 agent 交付的撤回命令。回执含有撤回凭据，请留在本机。
+
+## 记录选择与上传
+
+用户明确选择后，agent 在本次评测目录中记录选择。下面两条命令分别对应回传和不回传，每次只执行其中一条。
 
 ```sh
 python3 -B scripts/submit_anonymous.py --eval-dir "$EVAL_DIR" --record-consent share_and_poster
 python3 -B scripts/submit_anonymous.py --eval-dir "$EVAL_DIR" --record-consent local_only
 ```
 
-每次评测只记录一个选项。`.research-consent.json` 以 `0600` 权限保存本次选择、告知版本、接收地址、授权时间和分享时的私有回执凭据。发行版从 `config/submission.json` 读取默认接收地址。开发和测试可通过 `--endpoint` 或环境变量 `ELSE_HUMAN_BENCH_ENDPOINT` 显式指定地址，授权会绑定所选接收端。
+`.research-consent.json` 以 `0600` 权限保存本次选择、告知版本、接收地址、授权时间和分享时的私有回执凭据。发行版从 `config/submission.json` 读取默认接收地址。开发和测试可通过 `--endpoint` 或环境变量 `ELSE_HUMAN_BENCH_ENDPOINT` 显式指定地址，授权会绑定所选接收端。
 
 评测结束时，已授权分享且保存了接收地址的流程自动执行上传。若授权时通过 `--endpoint` 指定接收端，上传时也传同一地址。
 
@@ -19,13 +23,15 @@ python3 -B scripts/submit_anonymous.py --eval-dir "$EVAL_DIR" --record-consent l
 python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload
 ```
 
-程序核验前置授权、接收地址、隐私、字段和数学校验，再把实际发送的文件字节绑定到本地私有回执。`local_only` 会拒绝上传。授权记录的接收地址为空时，结果保留在本地。发送超时或遇到 `429` 时，沿用同一包、接收地址和回执重试。
+程序先核对授权和接收地址，检查统计包的隐私与字段要求，复算分数，再把实际发送的文件字节绑定到本地私有回执。`local_only` 会拒绝上传。授权记录的接收地址为空时，结果保留在本地。发送超时或遇到 `429` 时，沿用同一包、接收地址和回执重试。
 
 独立使用 CLI 的开发者可在没有前置授权记录时走手动流程。先对同一文件和接收端执行 `--preview`，用户确认后执行 `--confirm-upload`。预览绑定文件字节、接收地址和告知版本，变动时须重新预览和确认。
 
-## 取图与撤回
+## 领取海报与撤回统计
 
-前置授权为 `share_and_poster` 时，成功上传后会自动领取 `else-human-bench-poster.png`。agent 可传入 `--interaction-language`，缺省时使用本机语言。私有回执文件存放在统计包旁，供上传器读取。保留 `anonymous_submission.json` 和对应本地回执，可单独重试取图或撤回，必要时附提交时使用的 `--endpoint`。
+选择 `share_and_poster` 并成功上传后，程序会自动领取 `else-human-bench-poster.png`。本次没有综合分时，仍可回传统计，但不生成官方海报。agent 可传入 `--interaction-language`，缺省时使用本机语言。
+
+私有回执文件存放在统计包旁，供上传器读取。以下第一条命令用于重新领取海报，第二条用于撤回已提交的统计。必要时附提交时使用的 `--endpoint`。
 
 ```sh
 python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --fetch-poster
