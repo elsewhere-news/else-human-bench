@@ -2,6 +2,7 @@
 """Record research consent, upload the aggregate package, fetch its poster, or withdraw it."""
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,6 +44,8 @@ RECEIPT_BEARER = re.compile(r"[0-9a-f]{64}")
 SUBMISSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 RECEIPT_MAX_BYTES = 4096
 POSTER_MAX_BYTES = 16 * 1024 * 1024
+POSTER_NICKNAME_LIMIT = 12
+POSTER_NICKNAME_CHARS = re.compile(r"[\x20-\x7e\u4e00-\u9fff·，。！？、（）《》「」〇]+")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 POSTER_NAME = "else-human-bench-poster.png"
 CONSENT_RECORD = ".research-consent.json"
@@ -336,6 +340,32 @@ def _poster_language(interaction_language: str | None) -> str:
     return "zh-CN" if re.match(r"^zh(?:$|[-_.@])", (candidate or "").strip(), re.I) else "en-US"
 
 
+def _read_poster_nickname() -> str | None:
+    """Read a single UTF-8 line without placing the nickname in process arguments."""
+    stream = sys.stdin.buffer
+    # Read through EOF on a pipe to reject extra lines. Bound input before decoding.
+    max_bytes = 256
+    raw = stream.readline(max_bytes + 1) if stream.isatty() else stream.read(max_bytes + 1)
+    invalid = (
+        f"Invalid poster nickname. Use one line of up to {POSTER_NICKNAME_LIMIT} characters "
+        "(Chinese, English, digits or common punctuation) or omit --poster-nickname-stdin to skip."
+    )
+    if len(raw) > max_bytes:
+        raise ValueError(invalid)
+    try:
+        line = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(invalid) from None
+    if line.endswith("\n"):
+        line = line[:-1].removesuffix("\r")
+    nickname = unicodedata.normalize("NFC", line.strip(" \u3000"))
+    if not nickname:
+        return None
+    if len(nickname) > POSTER_NICKNAME_LIMIT or not POSTER_NICKNAME_CHARS.fullmatch(nickname):
+        raise ValueError(invalid)
+    return nickname
+
+
 def _save_poster(path: Path, image: bytes) -> None:
     temporary = None
     try:
@@ -350,7 +380,7 @@ def _save_poster(path: Path, image: bytes) -> None:
 
 def _fetch_poster(
     endpoint: str, submission_id: str, receipt_bearer: str, timeout: int,
-    directory: Path, interaction_language: str | None,
+    directory: Path, interaction_language: str | None, nickname: str | None = None,
 ) -> dict[str, Any]:
     language = _poster_language(interaction_language)
     request = urllib.request.Request(
@@ -361,19 +391,28 @@ def _fetch_poster(
             "User-Agent": f"else-human-bench-submit/{RESEARCH_SCHEMA_VERSION}",
         },
     )
+    if nickname:
+        request.add_header("X-Poster-Nickname", base64.b64encode(nickname.encode("utf-8")).decode("ascii"))
     retry = "Retry with --fetch-poster using the same local receipt."
     try:
         opener = urllib.request.build_opener(_RejectRedirects())
         with opener.open(request, timeout=timeout) as response:
             if response.status != 200 or response.headers.get_content_type() != "image/png":
                 return {"status": "unavailable", "message": f"The receiver did not return a PNG. {retry}"}
+            if nickname and response.headers.get("X-Poster-Nickname-Applied") != "1":
+                return {"status": "unavailable", "reason": "poster_nickname_not_applied",
+                        "message": f"The receiver did not confirm the poster nickname. {retry}"}
             image = response.read(POSTER_MAX_BYTES + 1)
     except urllib.error.HTTPError as error:
         with error:
-            if error.code == 409:
+            if error.code == 409 or (error.code == 400 and nickname):
                 try:
                     body = error.read(RECEIPT_MAX_BYTES + 1)
-                    if len(body) <= RECEIPT_MAX_BYTES and _read_json_object(body).get("error") == "poster_unscored":
+                    reason = _read_json_object(body).get("error") if len(body) <= RECEIPT_MAX_BYTES else None
+                    if error.code == 400 and reason == "invalid_poster_nickname":
+                        return {"status": "unavailable", "status_code": 400, "reason": reason,
+                                "message": f"Choose a different nickname or skip it. {retry}"}
+                    if error.code == 409 and reason == "poster_unscored":
                         return {"status": "unscored", "status_code": 409,
                                 "message": "This evaluation has no composite score, so there is no official poster."}
                 except (OSError, http.client.HTTPException, ValueError, RecursionError):
@@ -473,12 +512,14 @@ def _withdraw(file_path: Path, cli_endpoint: str | None) -> dict[str, Any]:
         return result
 
 
-def _retry_poster(file_path: Path, cli_endpoint: str | None, interaction_language: str | None) -> dict[str, Any]:
+def _retry_poster(
+    file_path: Path, cli_endpoint: str | None, interaction_language: str | None, *, nickname_stdin: bool = False,
+) -> dict[str, Any]:
     with _existing_receipt(file_path, cli_endpoint, for_poster=True) as (_, endpoint, timeout, submission_id, seal):
         if seal.get("withdrawn") is True:
             raise ValueError("This submission was withdrawn. Its poster is unavailable.")
         return _fetch_poster(endpoint, submission_id, seal["receipt_bearer"], timeout,
-                             file_path.parent, interaction_language)
+                             file_path.parent, interaction_language, _read_poster_nickname() if nickname_stdin else None)
 
 
 def _print_preview(payload: dict[str, Any], file_path: Path) -> None:
@@ -506,9 +547,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--record-consent", choices=("share_and_poster", "local_only"), help="Record the user's pre-evaluation choice")
     parser.add_argument("--withdraw", action="store_true", help="Withdraw a sent submission using its original private receipt")
     parser.add_argument("--fetch-poster", action="store_true", help="Retry downloading the official poster using the local receipt")
+    parser.add_argument("--poster-nickname-stdin", action="store_true",
+                        help=f"Read one optional UTF-8 nickname (up to {POSTER_NICKNAME_LIMIT} characters) for this poster only")
     parser.add_argument("--interaction-language", help="Host interaction language for the official poster (for example, zh-CN)")
     parser.add_argument("--endpoint", help="Override the submission receiver URL")
     args = parser.parse_args(argv)
+
+    if args.poster_nickname_stdin and (
+        not (args.confirm_upload or args.fetch_poster) or args.preview or args.dry_run
+    ):
+        parser.error("Use --poster-nickname-stdin only with --confirm-upload or --fetch-poster.")
 
     if args.record_consent:
         if args.eval_dir is None or args.preview or args.dry_run or args.confirm_upload or args.withdraw or args.fetch_poster:
@@ -527,7 +575,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.fetch_poster:
         if args.file is None or args.preview or args.dry_run or args.confirm_upload:
             parser.error("Use --file and --fetch-poster on their own to fetch an existing poster.")
-        poster = _retry_poster(args.file, args.endpoint, args.interaction_language)
+        poster = _retry_poster(args.file, args.endpoint, args.interaction_language,
+                               nickname_stdin=args.poster_nickname_stdin)
         print(json.dumps(poster, ensure_ascii=False, indent=2))
         return 0 if poster["status"] in {"saved", "unscored"} else 1
 
@@ -608,6 +657,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"接收地址 {endpoint}\n数据摘要 {binding['payload_sha256']}\n授权版本 {CONSENT_VERSION}")
         return 0
 
+    nickname = None
+    if args.poster_nickname_stdin:
+        if consent is None:
+            raise ValueError("This upload does not fetch a poster. Use --poster-nickname-stdin with --fetch-poster after upload.")
+        nickname = _read_poster_nickname()
     with seal_path.with_suffix(".lock").open("ab") as lock, exclusive_lock(lock):
         if consent is not None:
             seal = _prepare_upload(seal_path, binding, submission_id, receipt_bearer=consent["receipt_bearer"])
@@ -622,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
                                   receipt_bearer=seal["receipt_bearer"], timeout_seconds=timeout)
         if consent is not None:
             result["poster"] = _fetch_poster(endpoint, submission_id, seal["receipt_bearer"], timeout,
-                                             file_path.parent, args.interaction_language)
+                                             file_path.parent, args.interaction_language, nickname)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

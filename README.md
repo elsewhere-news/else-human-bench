@@ -18,11 +18,11 @@ An open-source benchmark for how well people use AI.
 
 评测完成后，打开本机的 HTML 报告，可以查看使用记录、五项能力和「失分分析」。**报告可能引用最多 3 条你当时的原话，请留在本机。** 报告首尾的标志都指向[项目官网](https://elsewhere.news/bench)，可以把这个链接分享给朋友。
 
-如果你选择分享匿名统计，提交成功且有综合分时，还会收到一张官方海报。
+如果你选择分享匿名统计，提交成功且有综合分时，还会收到一张官方海报。领图前可以填一个最多 12 个字符的昵称，也可以跳过。昵称只用于生成海报，不进入匿名统计。
 
 <p align="center">
-  <img src="docs/assets/poster-sample-zh.png" width="280" alt="中文官方海报样张，使用虚构数据">
-  <img src="docs/assets/poster-sample-en.png" width="280" alt="English poster sample, using fictional data">
+  <img src="docs/assets/poster-sample-zh.png" width="280" alt="带昵称的中文官方海报样张，使用虚构数据">
+  <img src="docs/assets/poster-sample-en.png" width="280" alt="English poster without a nickname, using fictional data">
 </p>
 
 海报由程序绘制。你和 AI 一起处理过哪些材料，决定了画里用哪些颜色、各用多少。综合分影响着色面积，五项能力共同影响画面的构图。中英文样张均使用虚构数据。

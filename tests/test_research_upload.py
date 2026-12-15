@@ -201,6 +201,100 @@ class ResearchUploadTests(unittest.TestCase):
         self.assertEqual((poster.method, poster.full_url),
                          ("GET", f"{endpoint}/{self.receipt['submission_id']}/poster"))
         self.assertEqual(post.get_header("Authorization"), poster.get_header("Authorization"))
+        self.assertFalse(poster.has_header("X-poster-nickname"))
+
+    def test_nickname_is_transient_and_only_in_requested_poster_headers(self):
+        self.file.unlink()
+        self.record("share_and_poster")
+        self.file.write_bytes(self.body)
+        first, second = "海风·Sky〇", "云" * 12
+        responses = [Response(self.receipt)]
+        for personalized in (True, True, False, False):
+            response = Response(SYNTHETIC_PNG, 200, "image/png")
+            if personalized:
+                response.headers["X-Poster-Nickname-Applied"] = "1"
+            responses.append(response)
+        responses.append(Response({"status": "withdrawn", "submission_id": self.receipt["submission_id"]}, 200))
+        outputs = []
+        with patch("urllib.request.OpenerDirector.open", side_effect=responses) as send:
+            for mode, value in (("--confirm-upload", f"　{first} \r\n"), ("--fetch-poster", second), ("--fetch-poster", "　 \n")):
+                with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(value.encode()))):
+                    outputs.append(self.invoke(mode, "--poster-nickname-stdin"))
+                result = json.loads(outputs[-1])
+                self.assertEqual(result.get("poster", result)["status"], "saved")
+            outputs.append(self.invoke("--fetch-poster"))
+            outputs.append(self.invoke("--withdraw"))
+        requests = [call.args[0] for call in send.call_args_list]
+        self.assertEqual([r.method for r in requests], ["POST", "GET", "GET", "GET", "GET", "DELETE"])
+        self.assertEqual(requests[0].data, self.body)
+        self.assertEqual(self.file.read_bytes(), self.body)
+        for request in requests[1:-1]:
+            self.assertEqual(request.full_url, f"{RECEIVER}/{self.receipt['submission_id']}/poster")
+            self.assertIsNone(request.data)
+        encoded = [base64.b64encode(value.encode()).decode("ascii") for value in (first, second)]
+        self.assertEqual([r.get_header("X-poster-nickname") for r in requests], [None, *encoded, None, None, None])
+        records = [path.read_text() for path in self.file.parent.iterdir() if path.suffix != ".png"]
+        for value in (first, second, *encoded, json.dumps(first)[1:-1], json.dumps(second)[1:-1]):
+            self.assertNotIn(value, "".join(outputs + records))
+
+    def test_invalid_nickname_stops_before_upload_or_fetch_and_is_not_echoed(self):
+        self.file.unlink()
+        self.record("share_and_poster")
+        self.file.write_bytes(self.body)
+        with patch("urllib.request.OpenerDirector.open") as send:
+            for suffix in (b"a" * 10, b"\xff", b"\r", b"\t", b"\nextra", b"\n\n", b" " * 257,
+                           "🙂".encode(), "\u2028".encode(), "\u202e".encode(), "\u200d".encode()):
+                with self.subTest(suffix=suffix), patch("sys.stdin", io.TextIOWrapper(io.BytesIO(b"Secret" + suffix))):
+                    with self.assertRaisesRegex(ValueError, "Invalid poster nickname") as failure:
+                        self.invoke("--confirm-upload", "--poster-nickname-stdin")
+                    self.assertNotIn("Secret", str(failure.exception))
+            send.assert_not_called()
+            self.assertFalse((self.file.parent / ".research-authorized-receipt.json").exists())
+            send.side_effect = [Response(self.receipt), Response(SYNTHETIC_PNG, 200, "image/png")]
+            self.invoke("--confirm-upload")
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(("云" * 13).encode()))):
+                with self.assertRaisesRegex(ValueError, "Invalid poster nickname"):
+                    self.invoke("--fetch-poster", "--poster-nickname-stdin")
+            self.assertEqual(send.call_count, 2)
+
+    def test_nickname_rejection_and_missing_confirmation_preserve_previous_image(self):
+        self.file.unlink()
+        self.record("share_and_poster")
+        self.file.write_bytes(self.body)
+        path = self.file.parent / submit_anonymous.POSTER_NAME
+        path.write_bytes(b"prior image")
+        error = urllib.error.HTTPError(RECEIVER, 400, "private detail", None,
+                                      io.BytesIO(b'{"error":"invalid_poster_nickname","detail":"Secret"}'))
+        with patch("urllib.request.OpenerDirector.open", side_effect=[
+            Response(self.receipt), error, Response(SYNTHETIC_PNG, 200, "image/png"),
+        ]) as send:
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(b"Secret"))):
+                result = json.loads(self.invoke("--confirm-upload", "--poster-nickname-stdin"))
+            self.assertTrue(result["uploaded"])
+            self.assertEqual(result["poster"]["reason"], "invalid_poster_nickname")
+            self.assertIn("--fetch-poster", result["poster"]["message"])
+            self.assertNotIn("Secret", str(result))
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(b"Secret"))):
+                retry = json.loads(self.invoke("--fetch-poster", "--poster-nickname-stdin", exit_code=1))
+            self.assertEqual(retry["reason"], "poster_nickname_not_applied")
+            self.assertNotIn("Secret", str(retry))
+            self.assertEqual([call.args[0].method for call in send.call_args_list], ["POST", "GET", "GET"])
+        self.assertEqual(path.read_bytes(), b"prior image")
+
+    def test_nickname_input_requires_a_poster_request(self):
+        with (
+            patch("urllib.request.OpenerDirector.open") as send,
+            patch.object(submit_anonymous, "_read_poster_nickname") as read,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            for mode in ("--preview", "--dry-run", "--withdraw"):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                    self.invoke(mode, "--poster-nickname-stdin")
+            self.invoke("--preview")
+            with self.assertRaisesRegex(ValueError, "--fetch-poster"):
+                self.invoke("--confirm-upload", "--poster-nickname-stdin")
+            read.assert_not_called()
+            send.assert_not_called()
 
     def test_prior_share_automatically_binds_and_reuses_one_file(self):
         self.file.unlink()

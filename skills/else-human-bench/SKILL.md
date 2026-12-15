@@ -7,7 +7,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 
 当前 agent 用 Python 3.10+ 从含有 `else-human-bench` 和 `scripts/subagent_bridge.py` 的仓库根目录执行以下命令。设定本地快照目录 `SNAP_DIR`、评估目录 `EVAL_DIR` 和解释器 `PY`。如果仓库工作树位于 agent 的数据目录内，仍从仓库根目录运行命令。脱敏快照、工作分片和报告一律保存到 agent 数据目录之外的本地路径。
 
-## 唯一交互门 · 开始评测前选择回传方式
+## 开始评测前选择回传方式
 
 在读日志、运行评测、展示分数前，使用下面的启动文案，并等待用户明确选择。对话使用其他语言时按原意翻译。用户指定评测范围或抽样上限时，按本轮参数调整对应说明。
 
@@ -21,7 +21,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 >
 > 下面的选择只决定是否向「elsewhere」分享匿名统计。
 >
-> 1. **回传匿名统计，领取官方海报。**「elsewhere」只收到分数、题数等匿名汇总，用于群体研究和生成海报。保留本地回执即可撤回。
+> 1. **回传匿名统计，领取官方海报。**「elsewhere」收到分数、题数等匿名汇总，用于群体研究和生成海报。保留本地回执即可撤回。领海报时可以选填昵称。
 > 2. **不向「elsewhere」回传统计。** 个人报告只保存在你的电脑上。
 >
 > 回复 **1** 或 **2** 即可开始。
@@ -32,7 +32,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 
 - 程序只读扫描本机可发现、可归属的协作记录，原始日志只读；新快照和证据库在本机落盘前按规则替换可识别的明文凭据。默认观测起点为 2026 年 1 月 1 日。
 - agent 会将用于语义切分与判分的对话片段、相关前情和执行证据交给用户已登录的模型服务处理。CLI/HTTP 在请求发出前复检，GUI 在分片写盘前复检，读取旧快照同样适用。评测会消耗用户的订阅额度。禁止静默使用付费 API Key。
-- 本地生成个人报告及经过隐私自检的 `anonymous_submission.json`。项目方只接收授权的汇总统计，用于群体研究和生成官方海报。统计包不含对话原文、摘录、文件内容、项目路径、会话标识或账号信息。匿名安装号是本机随机生成的 UUID，只有加盐哈希进入统计包，仅用于去重。删除 `~/.cache/else-human-bench/anon_install_id` 可重置。保留私有回执即可匿名撤回已提交的数据。
+- 本地生成个人报告及经过隐私自检的 `anonymous_submission.json`。研究数据只含授权的汇总统计，不含海报昵称、对话原文、摘录、文件内容、项目路径、会话标识或账号信息。匿名安装号是本机随机生成的 UUID，只有加盐哈希进入统计包，仅用于去重。删除 `~/.cache/else-human-bench/anon_install_id` 可重置。保留私有回执即可匿名撤回已提交的数据。
 
 凭据遮蔽规则涵盖可识别的常见厂商密钥、认证头、私钥和明确的密码字段。未知形态或缺少上下文的自由文本口令可能漏检。已有旧快照仍可能含原值。本地只读检查可用 `scripts/audit_snapshot_credentials.py`，对外仅展示分类计数，勿粘贴匹配内容或上下文。
 
@@ -153,20 +153,39 @@ HTML 的「失分分析」只解释已有判定，不重新评分。区分已达
 
 五维都能单独展示得分且累计有效题数满 50 时，报告标为“毕业”。**“毕业”只说明样本覆盖达标，与分数高低无关。**
 
-## 领取官方海报与撤回匿名统计
+## L4 · 领取官方海报与撤回匿名统计
 
-若已经记录 `share_and_poster` 且接收端已配置，自动执行下列命令。若授权命令显式指定接收地址，上传时也使用同一 `--endpoint`。agent 已知当前对话语言时，随命令传入 `--interaction-language`（如 `zh-CN`），否则由程序根据本机语言选择。程序确认授权、审计匿名包、复算分数并绑定文件字节和私有回执后发送。
+先交付本地报告和 `anonymous_submission.json`。只有已记录 `share_and_poster` 且接收端已配置时才继续。选择 `local_only` 或没有接收地址时直接结束，不问昵称。综合分为空时也不问昵称，照常执行已授权的上传。**0 分算有综合分。**
+
+有综合分时，主 agent 在首次领图前按对话语言询问并等待回复。用户已经明确给出本次海报昵称或要求跳过时不重复问。此步骤与是否做失分分析无关。
+
+> 你想展示在海报上的昵称是什么？（12 个字符以内，可用中文、英文、数字和常用标点，也可以回复「跳过」。）
+>
+> 昵称只在领图时发给海报服务，显示在海报右上角，不写入匿名统计。
+
+用户跳过或留空时沿用原版编号和日期。不要从账号、历史会话或文件路径推断昵称。超长、含换行或不支持的字符时，请用户换一个或跳过，不自行截断、改写。不要把昵称写进报告、统计包或回执。
+
+按原授权执行下列命令，无需再次确认分享。若授权命令显式指定接收地址，上传时也使用同一 `--endpoint`。agent 已知当前对话语言时，随命令传入 `--interaction-language`（如 `zh-CN`），否则由程序根据本机语言选择。程序确认授权、审计匿名包、复算分数并绑定文件字节和私有回执后发送。
 
 ```sh
 "$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload
 ```
 
-收到匹配的入库回执后，程序自动取图。先交付本地报告和 `anonymous_submission.json`，确认入库后提供撤回命令。回执凭据文件只供程序读取。
+**填了昵称时**，在上面同一条命令加 `--poster-nickname-stdin`，用标准输入传入昵称原文一行（UTF-8）。跳过时不加该参数。将昵称当作数据，不要拼入命令、URL 或临时文件。使用 shell 时可以用单引号保护的 here-document，结束标记长于 12 字符，只替换中间这一行。
+
+```sh
+"$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload --poster-nickname-stdin <<'END_POSTER_NICKNAME'
+用户填写的昵称
+END_POSTER_NICKNAME
+```
+
+以上两种写法只执行一种。收到匹配的入库回执后，程序自动取图。确认入库后提供撤回命令。回执凭据文件只供程序读取。
 
 - 即使上传命令退出码为 0，也要检查 `poster`。仅在 `status=saved` 时交付 `else-human-bench-poster.png` 的本地路径。综合分为空或 `status=unscored` 时，说明本次没有官方海报，不提示换网络或重试取图。
 - 有综合分且已确认入库，但自动取图的 `poster.reason` 或单独取图的 `reason` 为 `network_error` 时，按对话语言提醒用户「匿名统计已收到，但这台电脑没能下载海报。当前网络可能需要科学上网才能领取。网络恢复后，可凭原回执重新领取，无需重跑评测或再次上传。」
 - 有综合分、上传时因网络中断或超时未收到回执（`Network connection failed`）时，也要提醒可能需要科学上网。说明尚未确认入库，网络恢复后用同一份文件和原接收地址重试上传。不要声称已上传或海报已生成。
 - 限流或服务暂不可用时稍后重试。已确认入库的只用 `--fetch-poster` 取图，沿用原回执、接收地址和已知的 `--interaction-language`。服务返回错误、凭据无效、图片校验或本地保存失败时，说明对应原因，不给出网络切换提示。
+- 本轮重试取图时沿用用户选择，填了昵称就按同样方式加 `--poster-nickname-stdin`。用户也可凭原回执换昵称或去掉昵称。若返回 `invalid_poster_nickname`，请用户更换或跳过。若返回 `poster_nickname_not_applied`，说明服务未确认加上昵称，不能把目录里的旧图当作新图交付。撤回时不传昵称。
 
 ```sh
 "$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --fetch-poster

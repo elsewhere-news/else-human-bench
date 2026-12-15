@@ -3,7 +3,7 @@
 - Zero-self-report, privacy-hardened `anonymous_submission.json` & hostile privacy-audit checks
 - `submit_anonymous.py` consent guard, dry-run, HTTPS enforcement, and local loopback POST
 - User-agnostic dynamic HTML report generation (`scripts/build_report.py`)
-- Portable single-gate Skill (`skills/else-human-bench/SKILL.md` & references) sanity & privacy checks
+- Portable Skill (`skills/else-human-bench/SKILL.md` & references) sanity & privacy checks
 """
 from __future__ import annotations
 
@@ -1091,11 +1091,14 @@ class SkillBundleSanityTests(unittest.TestCase):
         text = skill_md.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\n"))
         self.assertIn("name: else-human-bench", text)
-        self.assertIn("唯一交互门", text)
+        self.assertIn("开始评测前选择回传方式", text)
         self.assertIn("--record-consent share_and_poster", text)
         self.assertIn("--record-consent local_only", text)
         self.assertLess(text.index("--record-consent"), text.index('"$PY" -B else-human-bench'))
         self.assertIn("--confirm-upload", text)
+        self.assertIn("你想展示在海报上的昵称是什么？", text)
+        self.assertIn("--poster-nickname-stdin", text)
+        self.assertLess(text.index('"$PY" -B else-human-bench'), text.index("你想展示在海报上的昵称是什么？"))
         self.assertIn("--withdraw", text)
         self.assertIn("flash_lite", text)  # Explicit empirical guardrail banning ultra-lite L2
 
