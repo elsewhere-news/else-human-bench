@@ -1,6 +1,6 @@
 # else human bench 顶层设计
 
-2026-12-15 更新。发行版 v3.1.0 使用 L2 与 L3 规则 3.2、计分 4.1、抽样口径 7 和回传格式 3.0。历史成绩应按各自的计分口径阅读。
+2026-12-15 更新。发行版 v3.2.0 使用 L2 与 L3 规则 3.2、计分 4.1、抽样口径 7 和回传格式 3.0。历史成绩应按各自的计分口径阅读。
 
 ## 1. 这个 bench 要测什么
 
@@ -25,7 +25,7 @@ else human bench 尝试从真实的协作记录中衡量人使用 AI 的能力�
 | L3 判分 | 默认判分上限随 L2 入选场数调整，选满 260 场时最多判 435 点。一个点涉及的全部题型都参与选点。抽中后逐个判定该点的候选。 |
 | 聚合 | 以两阶段逆概率权重计算题型分和 Kish 有效样本量，维度按题型封顶权重合成。通过采集和执行质量门禁且有有效观测时，综合分按覆盖进度折算。毕业题数使用实际观测。 |
 | L4 个人报告 | 从本次可复核的判定中选最多 3 个失分案例，用同一订阅模型做一次简短解释。分析失败或跳过时仍可交付基础报告。分数、匿名包与海报都不使用这一步的输出。 |
-| 交付 | 用户在扫描前选择匿名回传并领取官方海报，或仅本地评测。程序只读日志，遮蔽可识别的凭据，将复检后的片段交给本机已登录的订阅 CLI 或当前 agent 派出的子 agent。若已保存分享授权并配置接收端，程序在评测完自动回传无原文、无路径的匿名统计，可凭本地回执撤回。 |
+| 交付 | 用户在扫描前选择匿名回传并领取官方海报，或仅本地评测。程序只读日志，遮蔽可识别的凭据，将复检后的片段交给本机已登录的订阅 CLI 或当前 agent 派出的子 agent。若已保存分享授权并配置接收端，程序在评测完自动回传无原文、无路径的匿名统计，可凭本地回执撤回。有综合分且选择领图时，L4 可选填昵称，仅用于海报渲染。 |
 
 ## 3. Phase 1 已采用的口径
 
@@ -84,7 +84,7 @@ else human bench 尝试从真实的协作记录中衡量人使用 AI 的能力�
 3. **核心实现入口。**
    - Phase 1：[CLI](../else-human-bench)、[解析器注册](../parsers/registry.py)、[去重和归属](../pipeline/l1_clean.py)、[分支上下文](../pipeline/context.py)、[M 层入口](../metrics/m_layer.py)、[输出校验](../pipeline/validate.py)。
    - Phase 2 / 2.5：[CLI 语义评估入口](../scripts/run_semantic_eval.py)、[分层抽样引擎](../semantic/sampler.py)、[校准与双标验证](../scripts/validate_semantic.py)、[模型路由](../semantic/model_router.py)、[20 题纯虚构探针](../semantic/canary.py)、[LLM 客户端](../semantic/llm_client.py)、[自适应并发](../semantic/concurrency.py)、[L2 切分](../semantic/l2_segmenter.py)、[L3 判定](../semantic/l3_judge.py)、[计分引擎](../semantic/scoring.py)。
-   - Phase 3 / L4：[单交互门 Skill](../skills/else-human-bench/SKILL.md)、[子 agent 桥接](../scripts/subagent_bridge.py)、[脱敏回传包构建与隐私审计](../semantic/submission.py)、[授权、上传、领图和撤回](../scripts/submit_anonymous.py)、[通用 HTML/PDF 报告生成](../scripts/build_report.py)。
+   - Phase 3 / L4：[评测与交付 Skill](../skills/else-human-bench/SKILL.md)、[子 agent 桥接](../scripts/subagent_bridge.py)、[脱敏回传包构建与隐私审计](../semantic/submission.py)、[授权、上传、领图和撤回](../scripts/submit_anonymous.py)、[通用 HTML/PDF 报告生成](../scripts/build_report.py)。
 4. **验证入口。** 在仓库根使用 Python 3.10+ 运行 `python3 -B -W error -m unittest discover -s tests -v`；用 `python3 -B scripts/check_l2_inputs.py <output_dir>` 核查 L1 供给视图；用 `python3 -B scripts/subagent_bridge.py preflight --snapshot <output_dir>` 核查就绪状态。历史 [v2 校准样本集](CALIBRATION_SAMPLES.json) 另供开发对照。运行 `python3 -B scripts/validate_semantic.py calibrate --output ./outputs/calibration` 会实际调用模型，只覆盖这组旧样本。现版启动校准由评测流程执行。
 
 ## 7. 当前进展与公开发布
