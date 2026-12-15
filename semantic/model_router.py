@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from pipeline import local_paths as local
 from pipeline.redaction import redact_text
 
 from .cache import SemanticCache
@@ -232,11 +233,9 @@ def _discover_codex_candidates(
     disc = hcfg.get("discovery") or {}
     home = home_dir if home_dir is not None else Path.home()
     cache_path = home / str(disc.get("cache_relpath") or ".codex/models_cache.json")
-    if not cache_path.is_file():
-        return []
-
     try:
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        with local.open_read(cache_path, "rb", limit=16 * 1024**2) as stream:
+            raw = json.load(stream)
     except Exception:
         return []
 

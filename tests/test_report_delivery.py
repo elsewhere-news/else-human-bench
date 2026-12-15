@@ -118,8 +118,8 @@ class ReportDelivery(unittest.TestCase):
             "import-l3-score", "--snapshot", str(self.snapshot), "--output", str(self.out),
             "--judge-model", self.backend.model_id, "--no-install-id", "--build-html", "--export-review"]))
         self.assertNotIn("html_report_error", result)
-        self.assertEqual(result.get("html_report_path"), str(self.page))
-        self.assertEqual(result.get("review_prompt_path"), str(self.prompt))
+        self.assertTrue(self.page.samefile(result["html_report_path"]))
+        self.assertTrue(self.prompt.samefile(result["review_prompt_path"]))
         self.check_page(False)
         original = self.originals()
         packet = json.loads(self.prompt.read_text(encoding="utf-8"))

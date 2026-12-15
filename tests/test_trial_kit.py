@@ -59,8 +59,9 @@ sys.argv=sys.argv[1:]
 runpy.run_path(sys.argv[0],run_name='__main__')
 """
             proc = subprocess.run([sys.executable,"-I","-S","-c",offline,str(app),"--offline",
-                                   "--home",str(home)],cwd=launch,check=True,capture_output=True,
+                                   "--home",str(home)],cwd=launch,capture_output=True,
                                   env={**os.environ,"HOME":str(root),"USERPROFILE":str(root),"XDG_CACHE_HOME":str(root/"cache")})
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
             from unittest.mock import patch
             from pipeline.local_paths import storage_root
             with patch("pathlib.Path.home", return_value=root):

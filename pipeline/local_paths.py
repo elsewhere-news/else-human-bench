@@ -108,15 +108,25 @@ def inspect(value, *, output=False, missing=False):
     """Inspect ancestors in order. Even stat of a child can recall its parent."""
     path = absolute(value)
     _precheck(path, output=output)
-    current = Path(path.anchor)
+    current = actual = Path(path.anchor)
     info = None
     for part in path.parts[1:]:
         current = current / part
         try:
             if os.name == "nt":
-                reason = local_volumes.windows_reason(local_volumes.windows_attributes(current))
+                attributes, name = local_volumes.windows_attributes(current)
+                reason = local_volumes.windows_reason(attributes)
                 if reason:
                     raise BlockedPath(reason, current)
+                # A DOS short name can otherwise disguise a sync folder or a
+                # redirected Desktop. Check the long name returned by enumeration.
+                actual = actual / name
+                if actual != current:
+                    _precheck(actual, output=output)
+                if current != path:
+                    if not attributes & 0x10:
+                        raise NotADirectoryError
+                    continue
             info = os.lstat(current)
         except FileNotFoundError:
             if missing:

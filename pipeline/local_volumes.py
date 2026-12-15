@@ -106,13 +106,22 @@ def windows_drive_is_local(drive):
     return kernel.GetDriveTypeW(ctypes.c_wchar_p(drive + "\\")) == 3  # DRIVE_FIXED
 
 
-def windows_attributes(path):
-    """Query the exact entry in its checked parent, without opening the target."""
+@lru_cache(maxsize=1)
+def _find_functions():
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     find = kernel.FindFirstFileW
     find.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(wintypes.WIN32_FIND_DATAW))
     find.restype = wintypes.HANDLE
+    close = kernel.FindClose
+    close.argtypes = (wintypes.HANDLE,)
+    return find, close
+
+
+def windows_attributes(path):
+    """Query the exact entry in its checked parent, without opening the target."""
+    from ctypes import wintypes
+    find, close = _find_functions()
     data = wintypes.WIN32_FIND_DATAW()
     handle = find(os.fspath(path), ctypes.byref(data))
     if handle == wintypes.HANDLE(-1).value:
@@ -120,8 +129,8 @@ def windows_attributes(path):
         if code in (2, 3):
             raise FileNotFoundError
         raise OSError("Cannot inspect file attributes")
-    kernel.FindClose(wintypes.HANDLE(handle))
-    return data.dwFileAttributes
+    close(handle)
+    return data.dwFileAttributes, data.cFileName
 
 
 _lock = threading.Lock()
