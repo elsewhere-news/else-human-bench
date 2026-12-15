@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pipeline import local_paths as local
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import REDACTION_VERSION, redact_data, redact_text
 
@@ -21,7 +22,7 @@ def _cache_key(*parts: str) -> tuple[str, ...]:
 
 
 def _readonly(path: Path):
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True,
+    return sqlite3.connect(local.store_path(path, output=True).as_uri() + "?mode=ro&immutable=1", uri=True,
                            timeout=30.0, check_same_thread=False)
 
 
@@ -51,15 +52,15 @@ class SemanticCache:
     """Stores versioned L2/L3 LLM results keyed by snapshot, spec, model, prompt, and target."""
 
     def __init__(self, path: Path | str):
-        requested = Path(path)
-        if redact_text(str(requested.resolve())) != str(requested.resolve()):
+        requested = local.store_path(path, output=True)
+        if redact_text(str(requested)) != str(requested):
             raise ValueError("Choose a cache path without credential-like text.")
         requested.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._legacy = []
         # Serialize only database selection, schema creation and policy publication.
         # Normal readers/writers use SQLite WAL and its own locking thereafter.
-        with (requested.parent / ".semantic-cache-init.lock").open("ab") as lock, exclusive_lock(lock):
+        with local.artifact(requested.parent / ".semantic-cache-init.lock").open("ab") as lock, exclusive_lock(lock):
             self.path = requested
             suffix = 0
             try:
@@ -73,7 +74,7 @@ class SemanticCache:
                         self._legacy.append(_readonly(self.path))
                     suffix += 1
                     extra = f"-{suffix}" if suffix > 1 else ""
-                    self.path = requested.with_name(f"{requested.stem}.{REDACTION_VERSION}{extra}{requested.suffix}")
+                    self.path = local.store_path(requested.with_name(f"{requested.stem}.{REDACTION_VERSION}{extra}{requested.suffix}"), output=True)
                 new_db = not self.path.exists()
                 self._conn = sqlite3.connect(str(self.path), timeout=30.0, check_same_thread=False)
                 if new_db:

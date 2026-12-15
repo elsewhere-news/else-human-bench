@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from pipeline import local_paths as local
 from pipeline.redaction import redact_data, redact_text
 from .concurrency import is_rate_limit_error
 
@@ -609,7 +610,7 @@ class CodexCLIBackend(_ModelTransport):
     def _dispatch(self, *, system_prompt: str, user_prompt: str, schema: dict, schema_name: str) -> LLMCallResult:
         t0 = time.monotonic()
         combined_prompt = codex_request_text(system_prompt, user_prompt)
-        with tempfile.TemporaryDirectory(prefix="ehb-codex-judge-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ehb-codex-judge-", dir=local.temporary_root()) as tmp:
             root = Path(tmp)
             schema_path = root / "response.schema.json"
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
@@ -721,7 +722,7 @@ class ClaudeCLIBackend(_ModelTransport):
 
     def _dispatch(self, *, system_prompt: str, user_prompt: str, schema: dict, schema_name: str) -> LLMCallResult:
         t0 = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="ehb-claude-judge-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ehb-claude-judge-", dir=local.temporary_root()) as tmp:
             cmd = self.build_command(system_prompt=system_prompt, schema=schema)
             proc = subprocess.run(
                 cmd,

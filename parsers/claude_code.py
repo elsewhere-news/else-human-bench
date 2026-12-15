@@ -1,4 +1,5 @@
 """Project transcript JSONL adapter. Human turns, tool receipts, and streaming usage have different IDs."""
+from . import _source_io as source_io
 import hashlib
 import re
 from collections import defaultdict
@@ -428,9 +429,13 @@ def _parse_file(path, audit, spawned, all_usage_ids, *, records=None):
 
 
 def parse(home: Path, audit: dict):
-    root = home / ".claude" / "projects"
-    audit["available"] = root.is_dir()
-    files = sorted(root.rglob("*.jsonl"))
+    yield from parse_root(home / ".claude", audit)
+
+
+def parse_root(base, audit):
+    root = base / "projects"
+    audit["available"] = source_io.is_dir(root)
+    files = sorted(source_io.glob(root, "**/*.jsonl"))
     audit["files_discovered"] = len(files)
     sessions, spawned, all_usage_ids = [], {}, set()
     for path in files:

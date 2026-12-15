@@ -11,6 +11,7 @@ from typing import Callable, NamedTuple
 
 from parsers.antigravity import separate_snapshot_references
 from parsers.common import _EXIT, _tokens
+from pipeline import local_paths as local
 from pipeline.redaction import redact_data, redact_text
 from pipeline.redacted_identity import redact_record
 from pipeline.context import branch_context
@@ -327,7 +328,7 @@ class SnapshotEvidence:
     """Read only requested, causally eligible fields. Cache compact interpretations, never full stdout."""
     def __init__(self, directory: Path):
         self.directory = Path(directory)
-        self.available = (self.directory / EVIDENCE_STORE_FILENAME).is_file()
+        self.available = local.store_path(self.directory / EVIDENCE_STORE_FILENAME).is_file()
         self.fields: dict[tuple[str, str, int], str] = {}
 
     def compact_field(self, step: dict, field: str) -> str:
@@ -866,9 +867,9 @@ def load_snapshot_sessions(
 ) -> tuple[list[dict], dict, str]:
     """Load `canonical_sessions.jsonl`, `raw_telemetry.json` (if present), and `manifest_sha256`."""
     folder = Path(snapshot_dir)
-    canon_path = folder / "canonical_sessions.jsonl"
-    raw_path = folder / "raw_telemetry.json"
-    manifest_path = folder / "manifest.json"
+    canon_path = local.checked(folder / "canonical_sessions.jsonl")
+    raw_path = local.checked(folder / "raw_telemetry.json")
+    manifest_path = local.checked(folder / "manifest.json")
     manifest_bytes = manifest_path.read_bytes() if manifest_path.is_file() else b""
     manifest = json.loads(manifest_bytes) if manifest_bytes else {}
     declarations = manifest.get("files", {})
@@ -876,11 +877,13 @@ def load_snapshot_sessions(
     legacy_envelopes = revision is None or (type(revision) is int and revision < 6)
     canonical_hash = hashlib.sha256()
     sessions = []
-    with canon_path.open("rb") as stream:
+    with local.open_read(canon_path, "rb") as stream:
         for line in stream:
             canonical_hash.update(line)
             if line.strip():
                 row = json.loads(line)
+                if row.get("ownership_status") in {"unknown", "unverified", "unassigned"}:
+                    raise ValueError("Snapshot includes an unverified author. Rebuild the local snapshot.")
                 # Verify the original bytes for snapshot identity, but only expose sanitized
                 # in-memory values to semantic processing, including historical snapshots.
                 safe = redact_record(row)
@@ -897,7 +900,7 @@ def load_snapshot_sessions(
             raise ValueError(f"Snapshot hash mismatch for {name}")
         if digest is not None and not expected:
             bound = False
-    sidecar_present = (folder / EVIDENCE_STORE_FILENAME).is_file()
+    sidecar_present = local.store_path(folder / EVIDENCE_STORE_FILENAME).is_file()
     if bool(declarations.get(EVIDENCE_STORE_FILENAME)) != sidecar_present:
         bound = False
     if bound:

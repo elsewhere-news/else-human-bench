@@ -85,9 +85,10 @@ def _write_snapshot(snap_dir: Path, sessions: list[dict], raw_telemetry: dict | 
     with (snap_dir / "canonical_sessions.jsonl").open("w", encoding="utf-8") as f:
         for s in sessions:
             f.write(json.dumps(s, ensure_ascii=False) + "\n")
-    (snap_dir / "manifest.json").write_text(json.dumps({"files": {}}, indent=2), encoding="utf-8")
     telemetry = {"M1": {}} if raw_telemetry is None else raw_telemetry
     (snap_dir / "raw_telemetry.json").write_text(json.dumps(telemetry, ensure_ascii=False), encoding="utf-8")
+    from tests.semantic_fixtures import bind_local_snapshot
+    bind_local_snapshot(snap_dir)
 
 
 def _receipt(shard, results):

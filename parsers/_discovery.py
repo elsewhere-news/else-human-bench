@@ -1,12 +1,11 @@
 """Locate native stores and transcript-like files without requiring a client name."""
 import json
-import os
 import re
-import sqlite3
 import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from . import _source_io as source_io
 from . import _exports, _opencode, claude_code, codex, kimi_code
 from ._local_sqlite import read_database
 from ._transcript import rows
@@ -19,66 +18,23 @@ SKIP = {".git",".svn","node_modules",".venv","venv","__pycache__",".cache",".npm
         "Caches","Crashpad","DerivedData","Service Worker","DawnGraphiteCache","DawnWebGPUCache",
         "IndexedDB","Local Storage","Session Storage","blob_storage","CacheStorage","extensions","skills",
         "Telemetry","telemetry","logs-crash","backups-tmp",".lark-cli",".supabase",".gitconfig",".codex-memory-backup","test","tests","fixtures","site-packages","dist","node_modules.asar","Pods",".next",".build"}
-LIBRARY = {"Application Support","Containers","Group Containers"}
 HISTORY = re.compile(r"chat|conversation|transcript|session|rollout|dialog|message|trajectory|history|交谈|聊天|会话|对话",re.I)
 SECRETS = re.compile(r"credential|cookie|password|keychain|private.key|(^|[_.-])(oauth|auth|tokens?|secrets?|login)([_.-]|$)",re.I)
 ASSET = {".png",".jpg",".jpeg",".gif",".mp4",".mov",".mp3",".wav",".pdf",".docx",".xlsx",".pptx",
          ".dmg",".exe",".binmodel",".ttf",".woff",".woff2",".py",".js",".map",".pyc",".so",".dylib"}
-DATA_SUFFIXES = {".json",".jsonl",".ndjson",".db",".sqlite3",".sqlite",".vscdb",".store",".dsh",".zst",".zstd",".zip",".md",".log"}
 DB_SUFFIXES = {".db",".sqlite3",".sqlite",".vscdb",".store"}
 PRIVATE = ("credentials","secrets","keychain","safe-storage","auth","oauth","identity","ssh")
 LIMIT = 128 * 1024 * 1024
 
 
-REPOSITORY_OUTPUTS = Path(__file__).resolve().parents[1] / "outputs"
-
-
-def _evaluation_artifacts(folder, names, *, run_layout=False):
-    """Recognize bench products without pruning a different application's semantic index."""
-    if {"l2_episodes.jsonl", "l3_judgements.jsonl", "l2_manifest.json", "l3_manifest.json"}.intersection(names):
-        return True
-    if "score_report.json" in names:
-        if run_layout or "anonymous_submission.json" in names or "profile_v1.md" in names:
-            return True
-        report = folder / "score_report.json"
-        if not report.is_symlink():
-            try:
-                with report.open("rb") as stream:
-                    summary = json.load(stream) if report.stat().st_size <= 4 * 1024**2 else None
-                if isinstance(summary, dict) and {"checks", "dimensions", "coverage"} <= summary.keys():
-                    return True
-            except (OSError, ValueError):
-                pass
-    for name in names:
-        if not (name.startswith(("semantic", "canary")) and name.endswith(".sqlite")):
-            continue
-        path = folder / name
-        if path.is_symlink():
-            continue
-        try:
-            with path.open("rb") as stream:
-                if stream.read(16) != b"SQLite format 3\x00":
-                    # An empty/damaged namesake cannot identify an entire directory.
-                    if run_layout:
-                        return True
-                    continue
-            db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
-            try:
-                columns = {row[1] for row in db.execute("PRAGMA table_info(entries)")}
-                if {"stage_kind", "manifest_sha256", "prompt_sha256", "target_key", "payload_json"} <= columns:
-                    return True
-            finally:
-                db.close()
-        except (OSError, sqlite3.Error):
-            continue
-    return False
+REPOSITORY_OUTPUTS = Path(__file__).absolute().parents[1] / "outputs"
 
 
 def output_mode(folder, files):
     if not {"manifest.json", "canonical_sessions.jsonl"} <= set(files):
         return None
     try:
-        with (folder/"manifest.json").open("rb") as stream:
+        with source_io.open_file(folder/"manifest.json", "rb") as stream:
             meta = json.loads(stream.read(65536))
         if meta.get("project") == "else human bench":
             if (meta.get("pipeline_mode") == "l1-only" and meta.get("schema_version") == 2
@@ -95,105 +51,120 @@ def managed_output(folder, files):
     return output_mode(folder, files) is not None
 
 
-def candidates(home, extras, covered, destination, audit, *, env_roots=()):
-    paths, roots, seen = set(), set(), set()
-    errors = audit.setdefault("inaccessible", [])
-    core = {home/".codex", home/".kimi-code"/"sessions", home/".claude"/"projects"}
-    excluded = {destination, *core}
+SESSION_DIRS = frozenset({"sessions", "chats", "conversations", "transcripts", "chatlogs", "threads"})
+_APP_BASES = (".config", ".local/share", ".local/state", "Library/Application Support",
+              "AppData/Local", "AppData/Roaming")
+_OMIT = {name.casefold() for name in SKIP} | set(PRIVATE)
+_RESERVED = {"manifest.json", "canonical_sessions.jsonl", "tool_evidence.sqlite", "l2_episodes.jsonl",
+             "l3_judgements.jsonl", "score_report.json", "l2_manifest.json", "l3_manifest.json"}
+_METADATA = {".claude.json", "config.json", "settings.json", "credentials.json", "accounts.json",
+             "package-lock.json", "tsconfig.json", "package.json", "anonymous_submission.json"}
+
+
+def _app_stores(home, native):
+    """Only try dedicated store names. Never descend into ordinary home folders."""
+    for base in (home, *(home / item for item in _APP_BASES)):
+        for name in source_io.names(base):
+            if base == home and (not name.startswith(".") or name in _APP_BASES):
+                continue
+            key = name.casefold()
+            if (key in _OMIT or key.startswith(("com.apple.", "group.com.apple.", ".openclaw-"))
+                    or SECRETS.search(name) or key in {"else-human-bench", ".local"}):
+                continue
+            app = base / name
+            if app in native or not source_io.is_dir(app):
+                continue
+            for sub in sorted(SESSION_DIRS):
+                if source_io.is_dir(app / sub):
+                    yield app / sub
+
+
+def _candidate(path, *, dedicated, direct=False):
+    name = path.name.casefold()
+    if (name in _METADATA or name in _RESERVED or SECRETS.search(name)
+            or name.endswith(("-shm", "-wal", "-journal")) or path.suffix.lower() in ASSET):
+        return False
+    if direct:
+        return True
+    ext = path.suffix.lower()
+    if ext in {".jsonl", ".ndjson", ".dsh"} or ".jsonl." in name:
+        return True
+    if ext in {".zst", ".zstd"}:
+        return name.startswith("rollout-")
+    if ext in DB_SUFFIXES:
+        return bool(HISTORY.search(name) or name in {"opencode.db", "state.db"} or dedicated)
+    if ext == ".zip":
+        return False  # Only a deliberately selected file may be an archive.
+    if ext in {".json", ".md", ".txt", ".log"}:
+        return bool(HISTORY.search(name) or (dedicated and ext == ".json"))
+    return False
+
+
+def candidates(home, extras, covered, destination, audit, *, env_roots=(), native=(), sources_only=False):
+    """Find local application histories. A directory selection only widens discovery."""
+    paths, roots, visited = set(), set(), set()
     skipped = Counter()
-    shared_roots = {home, home / "Documents", home / "Desktop", home / "Downloads"}
-    def unrelated_app(name):
-        key=name.lower()
-        return (key.startswith(("com.apple.","group.com.apple.","com.tencent.xinwechat")) or
-                any(x in key for x in ("smartemail","outlook","whatsapp","telegram","password","keychain","wechat","lark.cli")))
+    personal_stores = set()
+    errors = audit.setdefault("inaccessible", [])
+    native = set(native) | {home/".codex", home/".claude", home/".kimi-code"}
 
-    def scan(root, explicit, include_products=False):
-        if not include_products and root.is_relative_to(REPOSITORY_OUTPUTS):
-            skipped["repository_outputs"] += 1
+    def scan(root, *, personal=False, depth=0):
+        if root in visited or root == destination or root == REPOSITORY_OUTPUTS:
             return
-        if root.is_file():
-            if root.name in {"state_5.sqlite","thread_history_1.sqlite"}:
-                roots.add(root.parent)
-                return
-            if root.resolve() not in covered:
-                paths.add(root)
+        if depth > source_io.MAX_DEPTH:
+            source_io.skip("depth_limit", root)
             return
-        if not root.is_dir():
-            errors.append({"path":str(root),"reason":"missing_source"})
+        visited.add(root)
+        names = set(source_io.names(root))
+        if (names.intersection(_RESERVED - {"manifest.json"}) or
+                ("eval" in names and {"snapshot", "cache"}.intersection(names))):
+            skipped["bench_artifacts"] += 1
             return
-        def onerror(err):
-            errors.append({"path":str(err.filename),"reason":type(err).__name__})
-        for directory, ds, files in os.walk(root,followlinks=False,onerror=onerror):
-            folder=Path(directory)
-            if not include_products:
-                # Prune our output tree at its parent, before os.walk enters it.
-                if folder == REPOSITORY_OUTPUTS.parent and "outputs" in ds:
-                    ds.remove("outputs")
-                    skipped["repository_outputs"] += 1
-                if folder == REPOSITORY_OUTPUTS or (folder not in shared_roots and
-                        (managed_output(folder, files) or _evaluation_artifacts(folder, files))):
-                    ds.clear()
-                    skipped["bench_artifacts"] += 1
-                    continue
-                # A run container can have no top-level manifest. A plain eval/
-                # directory in an unrelated project is not enough to identify it.
-                if (folder not in shared_roots and "eval" in ds and {"snapshot", "cache"}.intersection(ds)
-                        and not (folder / "eval").is_symlink()):
-                    try:
-                        run_products = _evaluation_artifacts(folder / "eval", os.listdir(folder / "eval"), run_layout=True)
-                    except OSError:
-                        run_products = False
-                    if run_products:
-                        ds.clear()
-                        skipped["run_container"] += 1
-                        continue
-            if folder in excluded:
-                ds.clear()
+        codex_store = bool({"state_5.sqlite", "thread_history_1.sqlite"} & names)
+        if codex_store:
+            roots.add(root)
+        dedicated = personal or root.name.casefold() in SESSION_DIRS
+        for name in names:
+            path = root / name
+            key = name.casefold()
+            if (path == destination or path in covered or path == REPOSITORY_OUTPUTS or
+                    key in _OMIT or key.endswith((".app", ".bundle", ".framework", ".photoslibrary")) or
+                    (codex_store and key in {"sessions", "archived_sessions", "state_5.sqlite",
+                                             "thread_history_1.sqlite", "external_agent_session_imports.json"})):
                 continue
-            if folder==home/"Library" and not explicit:
-                ds[:]=[d for d in ds if d in LIBRARY]
-            if not explicit and folder.name in {"Containers","Group Containers","Application Support"}:
-                ds[:]=[d for d in ds if not unrelated_app(d)]
-            ds[:]=sorted(d for d in ds if d not in SKIP and d.lower() not in PRIVATE and
-                         not d.endswith((".app",".bundle",".framework",".photoslibrary")) and
-                         not (folder/d).is_symlink() and (folder/d) not in excluded)
-            if (folder, explicit, include_products) in seen:
-                continue
-            seen.add((folder, explicit, include_products))
-            if "state_5.sqlite" in files or "thread_history_1.sqlite" in files:
-                roots.add(folder)
-                ds[:]=[d for d in ds if d not in {"sessions","archived_sessions"}]
-            for name in files:
-                path=folder/name
-                if not include_products:
-                    if folder in shared_roots and _evaluation_artifacts(folder, (name,)):
-                        continue
-                    if name.startswith(("semantic", "canary")) and name.endswith(".sqlite"):
-                        try:
-                            if path.is_symlink() or not path.stat().st_size:
-                                continue
-                        except OSError:
-                            continue
-                ext=path.suffix.lower()
-                context = any(HISTORY.search(part) for part in folder.parts[-2:])
-                if ext in ASSET or name.endswith(("-shm","-wal","-journal")):
-                    continue
-                if not explicit and ext not in DATA_SUFFIXES and not (".jsonl." in name or HISTORY.search(name) or context):
+            if source_io.is_dir(path):
+                scan(path, personal=personal, depth=depth+1)
+            elif _candidate(path, dedicated=dedicated) and source_io.is_file(path):
+                paths.add(path)
 
-                    continue
-                if name.lower() in {".claude.json","config.json","settings.json","credentials.json","accounts.json","package-lock.json","tsconfig.json","package.json"} or SECRETS.search(name) or path in covered or path.is_symlink() or not path.is_file():
-                    continue
-                # Common SQLite application databases can have generic names such as app.db.
-                interesting = HISTORY.search(name) or any(HISTORY.search(p) for p in folder.parts[-3:])
-                if explicit or ext in {".jsonl",".ndjson",".dsh",*DB_SUFFIXES,".zip"} or interesting or context or ext==".json":
-                    paths.add(path)
-    scan(home, False)
-    for root in env_roots:
-        scan(root, True)
+    if not sources_only:
+        stores = set(_app_stores(home, native))
+        # Alternate layouts with a known native schema, outside the generic session trees.
+        stores.add(home / ".qoder/projects")
+        for store in sorted(stores):
+            if source_io.is_dir(store):
+                personal_stores.add(store)
+                scan(store, personal=True)
+        databases = {home/".hermes/state.db", home/".local/share/opencode/opencode.db"}
+        for root in env_roots:
+            databases.add(root/"opencode/opencode.db")
+        for db in sorted(databases):
+            if db not in covered and source_io.is_file(db):
+                personal_stores.add(db)
+                paths.add(db)
     for root in extras:
-        scan(root, True, include_products=True)
+        if source_io.is_file(root):
+            if root not in covered and _candidate(root, dedicated=False, direct=True):
+                paths.add(root)
+            elif root not in covered:
+                source_io.skip("non_transcript", root)
+        elif source_io.is_dir(root):
+            scan(root)
+        else:
+            errors.append({"reason":"unavailable_source"})
     audit["skipped_bench_output_trees"] = dict(skipped)
-    audit["scan_roots"] = [str(p) for p in (home,*extras,*env_roots)]
+    audit["scan_roots"] = [str(p) for p in ([] if sources_only else [home]) + list(extras)]
+    audit["local_application_stores"] = sorted(map(str, personal_stores))
     audit["excluded_directory_names"] = sorted(SKIP)
     return sorted(paths), sorted(roots)
 
@@ -337,16 +308,20 @@ def decode(path,head,plugins,audit,forced):
                 records=list(sql_sessions(db,schema,path,audit))
                 return ("role_sqlite" if records else "unrecognized_message_store"),records
         return None,[]
-    if ext==".zip" and zipfile.is_zipfile(path):
+    if ext == ".zip" and head.startswith(b"PK"):
         results=[]; found=False
-        with zipfile.ZipFile(path) as archive:
+        with source_io.open_file(path, "rb", limit=source_io.ARCHIVE_LIMIT) as source, zipfile.ZipFile(source) as archive:
+            if (len(archive.infolist()) > 10_000 or
+                    sum(entry.file_size for entry in archive.infolist()) > source_io.ARCHIVE_LIMIT):
+                source_io.skip("archive_limit", path)
+                return "oversize_candidate", []
             for item in sorted(archive.infolist(),key=lambda i:i.filename):
                 if not re.fullmatch(r"conversations(?:[-_][0-9]+)?\.json",Path(item.filename).name,re.I):
                     continue
                 found=True
-                if item.file_size>LIMIT:
-                    audit.setdefault("oversize_archive_members",[]).append(str(path)+"!"+item.filename)
-                    continue
+                if item.file_size > LIMIT or item.flag_bits & 1:
+                    source_io.skip("oversize_or_encrypted_member", path)
+                    return "unrecognized_message_store", []
                 with archive.open(item) as stream:
                     obj=json.load(stream)
                     # Let richer matching native exports override generic schemas.
@@ -361,7 +336,6 @@ def decode(path,head,plugins,audit,forced):
                         audit.setdefault("unsupported_archive_members",[]).append(str(path)+"!"+item.filename)
                     for entry in _exports.exports(obj,path,audit):
                         entry["archive_member"] = item.filename
-                        entry["archive_role_only"] = entry.get("source_format") != "chatgpt_mapping"
                         results.append(entry)
         return ("conversation_archive" if found else None),results
     maybe_json=head.lstrip().startswith((b"{",b"["))
@@ -388,10 +362,10 @@ def decode(path,head,plugins,audit,forced):
     if ext in (".jsonl",".ndjson") or ".jsonl." in path.name:
         value=list(_exports.jsonl_groups(rows(path,audit),path,audit))
     else:
-        if path.stat().st_size>LIMIT:
+        if source_io.file_stat(path).st_size>LIMIT:
             return "oversize_candidate",[]
         try:
-            with path.open("rb") as stream:
+            with source_io.open_file(path, "rb", limit=LIMIT) as stream:
                 obj=json.load(stream)
         except json.JSONDecodeError as err:
             if err.msg!="Extra data":

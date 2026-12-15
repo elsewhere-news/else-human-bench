@@ -1,4 +1,5 @@
 """Read-only wire-format helpers shared by the project transcript and queue adapters."""
+from . import _source_io as source_io
 import json
 from datetime import datetime, timezone
 
@@ -10,7 +11,7 @@ def count(audit, name, n=1):
 def rows(path, audit, *, hasher=None, with_line_number=False):
     """Bound a read to the initial file size, including during concurrent appends."""
     try:
-        with path.open("rb") as stream:
+        with source_io.open_file(path, "rb") as stream:
             stream.seek(0, 2)
             remaining = stream.tell()
             stream.seek(0)

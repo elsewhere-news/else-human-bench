@@ -1,4 +1,5 @@
 """Desktop agent UI, Flash engine DB and legacy project transcripts."""
+from . import _source_io as source_io
 from collections import defaultdict
 import json
 import os
@@ -191,7 +192,7 @@ def _overlay(engine, displayed, audit):
 
 def _emit_native(flash, desktop, audit):
     engine, children = ([], set())
-    if flash and flash.is_file():
+    if flash and source_io.is_file(flash):
         try:
             engine, children = _read_flash(flash,audit)
         except (sqlite3.Error,OSError) as exc:
@@ -300,16 +301,16 @@ def _desktop_dirs(home):
 def _layout(root, app, audit):
     roots = ([root] if root else []) + list(app)
     protected = audit.setdefault("protected_roots", [])
-    protected.extend(str(p) for p in roots if p.is_dir() and str(p) not in protected)
+    protected.extend(str(p) for p in roots if source_io.is_dir(p) and str(p) not in protected)
     audit["available"] = bool(protected)
     seen = set(audit.setdefault("claimed_paths", []))
     flash = root/FLASH_PATH if root is not None else None
-    if flash is None or not flash.is_file() or str(flash) in seen:
+    if flash is None or not source_io.is_file(flash) or str(flash) in seen:
         flash = None
-    desktop = [p for base in app if (p:=base/"data/agents.db").is_file() and str(p) not in seen]
-    files = sorted(p for p in (root/"projects").rglob("*.jsonl") if str(p) not in seen) if root else []
+    desktop = [p for base in app if source_io.is_file((p:=base/"data/agents.db")) and str(p) not in seen]
+    files = sorted(p for p in source_io.glob(root/"projects", "**/*.jsonl") if str(p) not in seen) if root else []
     collab = sorted({p for base in app for pattern in ("*/*/state.json", "*/*/channel-v1/state.json")
-                     for p in (base/"data/collaboration").glob(pattern) if p.is_file() and str(p) not in seen})
+                     for p in source_io.glob(base/"data/collaboration", pattern) if source_io.is_file(p) and str(p) not in seen})
     audit["claimed_paths"].extend(str(p) for p in [flash,*desktop,*files,*collab] if p)
     for name, number in (("flash_databases", int(flash is not None)), ("desktop_databases", len(desktop)),
                          ("legacy_files",len(files)), ("collaboration_snapshots",len(collab))):
@@ -344,9 +345,9 @@ def parse_additional(directories, audit):
     # Read only paths inside explicitly selected directories; never follow a path
     # taken from metadata to locate another database.
     for directory in sorted(directories):
-        if not directory.is_dir():
+        if not source_io.is_dir(directory):
             continue
-        if (directory/".qwenworkcn").is_dir():
+        if source_io.is_dir(directory/".qwenworkcn"):
             yield from _layout(directory/".qwenworkcn", _desktop_dirs(directory)+[directory/"QwenWorkCN"], audit)
         elif directory.name.lower()==".qwenworkcn":
             yield from _layout(directory, [], audit)

@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.context import branch_context
 from pipeline.redaction import redact_data
@@ -28,13 +29,13 @@ def input_kind(turn):
 
 
 def audit(folder):
-    manifest_path = folder / "manifest.json"
+    manifest_path = local.checked(folder / "manifest.json")
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
     if manifest.get("schema_version") != 2:
         raise ValueError("Expected a v2 L1 snapshot")
     sessions, digest = [], hashlib.sha256()
-    with (folder/"canonical_sessions.jsonl").open("rb") as stream:
+    with local.open_read(folder/"canonical_sessions.jsonl", "rb") as stream:
         for line in stream:
             digest.update(line)
             sessions.append(json.loads(line))
@@ -101,6 +102,7 @@ def main():
     parser.add_argument("snapshot",type=Path)
     parser.add_argument("--output",type=Path)
     args = parser.parse_args()
+    local.check_arguments(args)
     report = redact_data(audit(args.snapshot))
     data = json.dumps(report,ensure_ascii=False,sort_keys=True,indent=2) + "\n"
     if args.output:

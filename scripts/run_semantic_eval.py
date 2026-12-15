@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
 from semantic.canary import DEFAULT_CANARY_CACHE_PATH
@@ -100,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-install-id", action="store_true", help="Omit the anonymous installation deduplication hash")
     args = parser.parse_args(argv)
+    local.check_arguments(args)
 
     if args.limit is not None and args.limit < 0:
         parser.error("--limit must be nonnegative")
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.full and args.sample_stratified is not None:
         parser.error("--full cannot be combined with --sample-stratified")
 
+    from pipeline.snapshot_policy import require_current
+    require_current(args.snapshot)
     decision = resolve_routed_backends(
         backend=args.backend,
         model=args.model,

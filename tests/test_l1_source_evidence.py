@@ -211,7 +211,8 @@ class SourceEvidence(unittest.TestCase):
             with zipfile.ZipFile(p,"w") as archive:
                 archive.writestr("samples/conversations.json",json.dumps({"messages":[
                     {"role":"user","content":"example","timestamp":1767225600}]}))
-            records,_=collect(home,[],Path(directory)/"outside")
+            self.assertFalse(collect(home,[],Path(directory)/"outside")[0])
+            records,_=collect(home,[p],Path(directory)/"outside")
             self.assertEqual(len(records),1)
             self.assertEqual(records[0]["ownership_status"],"unverified")
 

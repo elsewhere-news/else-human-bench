@@ -1,4 +1,5 @@
 """CLI agent events.jsonl per github/copilot-sdk bfdaceb1 (session-events.ts)."""
+from . import _source_io as source_io
 from collections import defaultdict
 from pathlib import Path
 
@@ -321,21 +322,21 @@ def read_discovered(path, audit):
 
 def parse(home: Path, audit):
     roots = data_roots(home, ".copilot", "COPILOT_HOME")
-    audit.update(available=any((root/"session-state").is_dir() or (root/"history-session-state").is_dir()
+    audit.update(available=any(source_io.is_dir(root/"session-state") or source_io.is_dir(root/"history-session-state")
                                for root in roots), claimed_paths=[],
-                 protected_roots=[str(root) for root in roots if root.is_dir()])
+                 protected_roots=[str(root) for root in roots if source_io.is_dir(root)])
     for root in roots:
         folder = root / "session-state"
-        for path in sorted(folder.glob("*/events.jsonl")):
+        for path in sorted(source_io.glob(folder, "*/events.jsonl")):
             audit["claimed_paths"].append(str(path))
             yield from read_discovered(path,audit)
         # Older stores can contain flat files. Do not infer an event protocol
         # or a human session solely from the directory or extension.
-        historical = sorted({*folder.glob("*.jsonl"), *(root/"history-session-state").glob("*.jsonl")})
+        historical = sorted({*source_io.glob(folder, "*.jsonl"), *source_io.glob(root/"history-session-state", "*.jsonl")})
         for path in historical:
             audit["claimed_paths"].append(str(path))
             try:
-                with path.open("rb") as source:
+                with source_io.open_file(path, "rb") as source:
                     recognized = matches_discovered(path,source.read(16384))
             except OSError as error:
                 audit.setdefault("unreadable_files",[]).append({"path":str(path),"reason":type(error).__name__})

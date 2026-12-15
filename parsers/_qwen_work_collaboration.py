@@ -1,4 +1,5 @@
 """Read the desktop collaboration SDK's version-1, account-bound IM projection."""
+from . import _source_io as source_io
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -103,11 +104,11 @@ def _denied(account, cid):
 
 
 def sessions(path, audit):
-    if path.is_symlink():
+    if not source_io.is_file(path):
         count(audit, "ignored_collaboration_links")
         return
     try:
-        with path.open("rb") as stream:
+        with source_io.open_file(path, "rb", limit=source_io.DOCUMENT_LIMIT) as stream:
             obj = json.load(stream)
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         count(audit, "unreadable_collaboration_state")

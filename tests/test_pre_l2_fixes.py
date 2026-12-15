@@ -257,6 +257,8 @@ class PreL2Fixes(unittest.TestCase):
                 {"role": "assistant", "content": "example reply", "timestamp": "2026-03-02T00:01:00Z"},
             ]}))
             rows, _ = collect(home, [], Path(tmp) / "out")
+            self.assertFalse(rows)
+            rows, _ = collect(home, [corpus], Path(tmp) / "out")
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["ownership_status"], "unverified")
 

@@ -20,7 +20,7 @@ def data_roots(home, default, *variables):
     """Honor a live caller's configured data root without escaping a frozen fixture."""
     import os
     roots = {home / default}
-    if home.resolve() == Path.home().resolve():
+    if home == Path.home():
         for name in variables:
             value = os.environ.get(name)
             if value and Path(value).is_absolute():

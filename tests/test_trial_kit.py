@@ -13,7 +13,7 @@ from scripts.build_trial_kit import build
 
 
 class MetricsTrial(unittest.TestCase):
-    def test_distributed_app_writes_a_priced_five_section_summary_in_the_launch_directory(self):
+    def test_distributed_app_writes_a_priced_five_section_summary_in_app_data(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             kit = build(root/"share.zip")
@@ -60,8 +60,12 @@ runpy.run_path(sys.argv[0],run_name='__main__')
 """
             proc = subprocess.run([sys.executable,"-I","-S","-c",offline,str(app),"--offline",
                                    "--home",str(home)],cwd=launch,check=True,capture_output=True,
-                                  env={**os.environ,"XDG_CACHE_HOME":str(root/"cache")})
-            out = launch/"outputs/local"
+                                  env={**os.environ,"HOME":str(root),"USERPROFILE":str(root),"XDG_CACHE_HOME":str(root/"cache")})
+            from unittest.mock import patch
+            from pipeline.local_paths import storage_root
+            with patch("pathlib.Path.home", return_value=root):
+                out = storage_root()/"outputs/local"
+            self.assertFalse((launch/"outputs").exists())
             card = json.loads((out/"card_summary.json").read_bytes())
             raw = json.loads((out/"raw_telemetry.json").read_bytes())
             self.assertTrue(all("M"+str(i) in raw for i in range(1,6)))

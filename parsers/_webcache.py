@@ -15,6 +15,8 @@ import subprocess
 import threading
 import zlib
 
+from . import _source_io as source_io
+from ._browser_chats import profile_dirs
 from ._transcript import count
 
 HEADER = 0xfcfb6d1ba7725c30
@@ -24,25 +26,8 @@ ID = r"[0-9a-fA-F-]{36}"
 
 
 def cache_dirs(home):
-    bases = [home/"Library/Application Support",home/"Library/Caches",home/".cache",home/".config",
-             home/"AppData/Local",home/"AppData/Roaming"]
-    # Electron apps, Chromium vendor/product profiles and nested User Data profiles.
-    dirs = set()
-    for base in bases:
-        if not base.is_dir():
-            continue
-        for top in base.iterdir():
-            layouts = [top,top/"User Data"]
-            if top.name.lower() in {"google","bravesoftware","microsoft","vivaldi","arc","operasoftware","opera software","yandex"}:
-                layouts.extend(p for p in top.glob("*") if p.is_dir())
-                layouts.extend(p/"User Data" for p in list(layouts))
-            for root in layouts:
-                locations = [root,root/"Default",*root.glob("Profile *")]
-                for place in locations:
-                    folder = place/"Cache/Cache_Data"
-                    if folder.is_dir():
-                        dirs.add(folder)
-    return sorted(dirs)
+    return sorted({folder for profile in profile_dirs(home, caches=True)
+                   if source_io.is_dir(folder := profile/"Cache/Cache_Data")})
 
 
 def _route(key):
@@ -81,9 +66,9 @@ def matched_entries(home, audit):
     audit["cache_directories_inspected"] = len(scans)
     audit["protected_roots"] = [str(p) for p in scans]
     for folder in scans:
-        for path in sorted(folder.glob("*_0")):
+        for path in sorted(source_io.glob(folder, "*_0")):
             try:
-                with path.open("rb") as stream:
+                with source_io.open_file(path, "rb") as stream:
                     hdr = stream.read(24)
                     if len(hdr)!=24:
                         continue
@@ -143,7 +128,7 @@ def _zstd_stream(binary, body):
 
 def response(path, offset, audit):
     try:
-        with path.open("rb") as stream:
+        with source_io.open_file(path, "rb") as stream:
             size=stream.seek(0,2)
             stream.seek(-24,2)
             magic,flags,_,metadata_size,_ = struct.unpack("<QIIII",stream.read(24))

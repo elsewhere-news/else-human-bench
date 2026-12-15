@@ -27,7 +27,7 @@ class CoverageGaps(unittest.TestCase):
                     {"type":"session_meta", "sessionId":"s", "data":{"meta_type":"session_info","content":{"mode":"agent"}}},
                     {"type":"user","sessionId":"s","timestamp":stamp,"message":{"role":"user","content":"hello"}},
                 ],
-                "other/sessions/real.jsonl": [
+                ".other/sessions/real.jsonl": [
                     {"type":"user","sessionId":"r","uuid":"u","parentUuid":None,"timestamp":stamp,
                      "message":{"role":"user","content":"real Claude-format question"}},
                 ],

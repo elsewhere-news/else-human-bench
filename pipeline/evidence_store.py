@@ -5,6 +5,7 @@ import sqlite3
 import zlib
 from collections import Counter
 from contextlib import closing, contextmanager
+from pipeline import local_paths as local
 from pathlib import Path
 
 from .redacted_identity import redact_record
@@ -54,7 +55,7 @@ class EvidenceWriter:
 
 @contextmanager
 def create_store(path):
-    path = Path(path)
+    path = local.store_path(path, output=True)
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE payloads (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, "
@@ -65,7 +66,7 @@ def create_store(path):
 
 @contextmanager
 def open_store(snapshot):
-    path = (Path(snapshot) / FILENAME).resolve()
+    path = local.store_path(Path(snapshot) / FILENAME)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         yield db
 

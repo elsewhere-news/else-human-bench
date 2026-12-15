@@ -85,6 +85,8 @@ class TwoStageCLIContract(unittest.TestCase):
         (self.snapshot / "canonical_sessions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
 
     def evaluate(self, directory, workers, *extra, fail_episode=None, merge_arc=False, fail_cutoff=None):
+        from tests.semantic_fixtures import bind_local_snapshot
+        bind_local_snapshot(self.snapshot)
         backend = FixedTwoPassJudge(fail_episode, merge_arc=merge_arc, fail_cutoff=fail_cutoff)
         decision = SimpleNamespace(
             host_harness="fixture", detection_reason="offline", calibration_status="test",
@@ -176,6 +178,8 @@ class TwoStageCLIContract(unittest.TestCase):
             with self.subTest(n=n):
                 (self.snapshot / "canonical_sessions.jsonl").write_text(
                     "".join(json.dumps(row) + "\n" for row in records[:n]))
+                from tests.semantic_fixtures import bind_local_snapshot
+                bind_local_snapshot(self.snapshot)
                 with patch("semantic.subagent_bridge.detect_available_harnesses", return_value=[]):
                     preview = preflight_snapshot(self.snapshot)["sampling_preview"]
                 self.assertEqual(preview["default_max_decisions"], cap)

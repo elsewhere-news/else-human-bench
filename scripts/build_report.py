@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_text
 from pipeline.validate import agent_labels
@@ -97,10 +98,10 @@ app.run()
 
 
 def _compute_breakdowns(eval_dir: Path, snap_dir: Path | None) -> dict:
-    rep = json.loads((eval_dir / "score_report.json").read_text(encoding="utf-8"))
-    with (eval_dir / "l2_episodes.jsonl").open(encoding="utf-8") as fh:
+    rep = json.loads(local.checked(eval_dir / "score_report.json").read_text(encoding="utf-8"))
+    with local.open_read(eval_dir / "l2_episodes.jsonl", encoding="utf-8") as fh:
         l2s = [json.loads(l) for l in fh if l.strip()]
-    with (eval_dir / "l3_judgements.jsonl").open(encoding="utf-8") as fh:
+    with local.open_read(eval_dir / "l3_judgements.jsonl", encoding="utf-8") as fh:
         l3s = [json.loads(l) for l in fh if l.strip()]
 
     card = rep.get("m_layer_context") or {}
@@ -128,8 +129,8 @@ def _compute_breakdowns(eval_dir: Path, snap_dir: Path | None) -> dict:
             sessions = [s for s, _ in rows]
             evidence = [s for _, s in rows if s is not None]
             sess_meta = {(row["client"], row["session_id"]): row for row in sessions}
-            manifest_file = snap_dir / "manifest.json"
-            card_file = snap_dir / "card_summary.json"
+            manifest_file = local.checked(snap_dir / "manifest.json")
+            card_file = local.checked(snap_dir / "card_summary.json")
             if manifest_file.is_file():
                 manifest = json.loads(manifest_file.read_bytes())
                 timezone = (manifest.get("window") or {}).get("timezone")
@@ -240,7 +241,7 @@ def _export_pdf_chromium(html_path: Path, pdf_path: Path) -> bool:
     browser = next((b for b in browsers if b and Path(b).is_file()), None)
     if not browser:
         return False
-    with tempfile.TemporaryDirectory(prefix="ehb_pdf_profile_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="ehb_pdf_profile_", dir=local.temporary_root()) as tmpdir:
         cmd = [
             browser,
             "--headless=new",
@@ -263,7 +264,7 @@ def _export_pdf_macos_webkit(html_path: Path, pdf_path: Path) -> bool:
     swift = shutil.which("swift")
     if not swift:
         return False
-    with tempfile.NamedTemporaryFile("w", suffix=".swift", delete=False, encoding="utf-8") as fh:
+    with tempfile.NamedTemporaryFile("w", dir=local.temporary_root(), suffix=".swift", delete=False, encoding="utf-8") as fh:
         fh.write(_SWIFT_HTML_TO_PDF)
         swift_script = Path(fh.name)
     try:
@@ -301,7 +302,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--export-review", action="store_true", help="Prepare at most one host review for this run.")
     mode.add_argument("--host-review", type=Path, help="Read a bound review reply without a new request.")
     args = parser.parse_args(argv)
+    local.check_arguments(args)
 
+    if args.review_backend or args.export_review:
+        from pipeline.snapshot_policy import require_current
+        require_current(args.snapshot)
     data = _compute_breakdowns(args.eval_dir, args.snapshot)
     html_out = args.html_out or (args.eval_dir / "else-human-bench-2026-report.html")
     cases, report = data["cases"], data["report"]

@@ -13,7 +13,7 @@ from pipeline.source_records import mirrors
 
 
 class Discovery(unittest.TestCase):
-    def test_own_outputs_and_manifestless_bench_runs_are_pruned_with_explicit_override(self):
+    def test_ordinary_folders_and_bench_runs_are_pruned_even_in_selected_directory(self):
         from parsers import _discovery
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -41,11 +41,14 @@ class Discovery(unittest.TestCase):
                 return set(files), audit["skipped_bench_output_trees"]
             with patch.object(_discovery, "REPOSITORY_OUTPUTS", outputs):
                 files, reasons = discover()
-                self.assertEqual(files, {genuine})
-                self.assertEqual(reasons, {"repository_outputs": 1, "run_container": 1, "bench_artifacts": 1})
-                for override in (source, outputs, outputs / "deep"):
-                    self.assertIn(source, discover([override])[0])
-                self.assertIn(archived, discover([run])[0])
+                self.assertEqual(files, set())
+                self.assertEqual(reasons, {})
+                files, reasons = discover([desktop])
+                self.assertIn(genuine, files)
+                self.assertNotIn(source, files)
+                self.assertNotIn(archived, files)
+                self.assertEqual(reasons.get("bench_artifacts"), 1)
+                self.assertIn(source, discover([source])[0])
                 self.assertIn(cache_transcript, discover([separate_cache])[0])
 
     def test_default_scan_preserves_other_apps_semantic_database_and_explicit_transcript(self):
@@ -71,8 +74,9 @@ class Discovery(unittest.TestCase):
             with patch.object(_discovery, "REPOSITORY_OUTPUTS", outputs):
                 ordinary, _ = collect(home, [], Path(tmp)/"destination")
                 explicit, _ = collect(home, [outputs/"conversation.json"], Path(tmp)/"destination")
-            self.assertEqual({r["turns"][0]["user_text"] for r in ordinary}, {"ordinary"})
-            self.assertEqual({r["turns"][0]["user_text"] for r in explicit}, {"ordinary","explicit"})
+            self.assertEqual(ordinary, [])
+            self.assertEqual({r["turns"][0]["user_text"] for r in explicit}, {"explicit"})
+            self.assertEqual(explicit[0]["ownership_status"], "unverified")
 
     def test_unknown_client_relocated_export_unplaced_and_unknown_store(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,8 +87,8 @@ class Discovery(unittest.TestCase):
                 {"role":"system","content":"instructions"},
                 {"role":"user","content":"hello","timestamp":"2026-03-02T00:00:00Z"},
                 {"role":"assistant","content":"response","timestamp":"2026-03-02T00:01:00Z"}]}
-            (folder/"dat.unknown").write_text(json.dumps(dump))
-            (folder/"mystery.blob").write_bytes(b"unrecognized")
+            (folder/"dat.json").write_text(json.dumps(dump))
+            (folder/"mystery.json").write_bytes(b"unrecognized")
             (folder/"date-missing.json").write_text(json.dumps({"messages":[
                 {"role":"user","content":"untimed question"},{"role":"assistant","content":"later","create_time":1780000000}]}))
             extra=Path(tmp)/"other.data"
@@ -96,12 +100,12 @@ class Discovery(unittest.TestCase):
             self.assertEqual(dated["client"],"entirely-new")
             self.assertEqual(dated["turns"][0]["assistant_text"],"response")
             self.assertEqual(next(x for x in kept if x.get("time_status")=="undated")["turns"][0]["timestamp"],None)
-            self.assertTrue(any(x["path"].endswith("mystery.blob") for x in a["discovery"]["unresolved"]))
+            self.assertTrue(any(x["path"].endswith("mystery.json") for x in a["discovery"]["unresolved"]))
             self.assertEqual(decisions[0]["shared_turns"],1)
 
     def test_generic_sqlite_and_wal_only_message_without_writing_source(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home=Path(tmp)/"home"; folder=home/".new-app"
+            home=Path(tmp)/"home"; folder=home/".new-app"/"sessions"
             folder.mkdir(parents=True)
             dbfile=folder/"app.db"
             with sqlite3.connect(dbfile) as db:
@@ -140,7 +144,8 @@ class Discovery(unittest.TestCase):
             dest.mkdir(parents=True)
             script=dest/"demo.json"
             script.write_text(json.dumps({"messages":[{"role":"user","content":"example","timestamp":"2026-01-01T00:00:00Z"}]}))
-            rows,_=collect(home,[],Path(tmp)/"out")
+            self.assertFalse(collect(home,[],Path(tmp)/"out")[0])
+            rows,_=collect(home,[script],Path(tmp)/"out")
             self.assertEqual(rows[0]["ownership_status"],"unverified")
             with self.assertRaises(ValueError):
                 collect(home,[],dest)

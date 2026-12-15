@@ -134,20 +134,23 @@ class SnapshotCredentialBoundary(unittest.TestCase):
                 (folder/"conversation.json").write_text(json.dumps({
                     "session_id": name, "messages": [{"role":"user", "content":tokens[0], **stamp},
                                                        {"role":"assistant", "content":tokens[1]}]}))
-            unresolved = home / "Desktop" / ("conversation-" + tokens[0] + ".json")
-            unresolved.parent.mkdir()
+            unresolved = home / ".example/sessions" / ("conversation-" + tokens[0] + ".json")
+            unresolved.parent.mkdir(parents=True)
             unresolved.write_text("{}")
             env = {**os.environ, "XDG_CACHE_HOME": str(base/"price-cache")}
             for mode in ("--l1-only", "--offline"):
                 with self.subTest(mode=mode):
                     out = base/mode[2:]
-                    proc = subprocess.run([sys.executable,"-B",str(CLI), mode,"--home",str(home),"--output",str(out)],
+                    proc = subprocess.run([sys.executable,"-B",str(CLI), mode,"--home",str(home),"--output",str(out),
+                                           "--source", str(home/"Documents/loose/conversation.json")],
                                           capture_output=True, env=env, check=True)
                     snapshot = [json.loads(line) for line in (out/"canonical_sessions.jsonl").read_text().splitlines()]
                     self.assertEqual(len(snapshot), 2)
                     self.assertIn("conversation-[REDACTED:", (out/"coverage_report.json").read_text())
-                    for filename in ("unplaced_sessions.jsonl", "unattributed_sessions.jsonl"):
-                        self.assertIn("[REDACTED:", (out/filename).read_text(), filename)
+                    self.assertIn("[REDACTED:", (out/"unplaced_sessions.jsonl").read_text())
+                    self.assertEqual((out/"unattributed_sessions.jsonl").read_bytes(), b"")
+                    meta = json.loads((out/"coverage_report.json").read_bytes())
+                    self.assertEqual(meta["measurement"]["unverified_owner_human_turns"], 1)
                     turns = [s["turns"][0] for s in snapshot]
                     self.assertEqual(turns[0]["user_text"], turns[1]["user_text"])
                     self.assertIn("[REDACTED:", turns[0]["user_text"])

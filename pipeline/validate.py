@@ -226,7 +226,7 @@ def markdown(checks, raw, coverage):
         unknown = sum(measurement["undated_transcripts_by_client"].values())
         unverified = sum(measurement["unverified_owner_transcripts_by_client"].values())
         lines.extend(["", "## 来源和可观测范围", "",
-                      f'有 {unverified} 条本地副本无法确认由本机用户发起，保存在 unattributed_sessions.jsonl，单独列示。',
+                      f'有 {unverified} 条本地副本无法确认由本机用户发起，仅统计数量，不保存这些记录的正文。',
                       f'另保留 {unknown} 条缺少人类发言时间的记录，合计 {measurement["undated_human_turns"]} 轮。它们存放在 unplaced_sessions.jsonl，无法确定其时间窗口归属。',
                       f'窗口内有 {measurement["sessions_without_visible_tools"]} 个会话无法完整观测工具历史，{measurement["sessions_without_visible_text"]} 个会话可确认发言角色和时间但正文不可读。实质会话和步骤数仅统计可证实的行为。',
                       "原生数据库、会话日志、归档和导出共用同一条清洗管道。coverage_report.json 列出数据源、去重前观测和未识别候选文件。"])
@@ -290,7 +290,17 @@ def source_report(coverage, native_runs=None):
         if isinstance(value,dict) and value.get("status") == "encrypted_or_unknown_database":
             lines.append(f"- {labels.get(value['client'], 'agent')} 的本地数据库为密文或未识别格式。")
     scan = coverage["discovery"]
+    if scan.get("policy"):
+        mode = "只读取指定来源" if scan["sources_only"] else "本机会话存储与明确指定的来源"
+        browser = "已启用" if scan["browser_data"] else "未启用"
+        lines.extend(["", "## 本次读取范围", "",
+                      f"{mode}。浏览器缓存检查{browser}。明确确认归属的导出文件共 {scan['confirmed_exports']} 个。",
+                      "默认不普查桌面、文稿、下载或普通项目。需要补充本人导出时，请单独指定不参与同步的本地文件。"])
+        if scan.get("safety_skips"):
+            lines.extend(["", "下列位置或文件已跳过。每项只计一次，无法由此推断漏掉多少场会话。", ""])
+            for reason, number in scan["safety_skips"].items():
+                lines.append(f"- {reason} × {number}")
     lines.extend(["", "## 发现记录", "",
                   f"原生解析之外，检查了 {scan['files_probed']} 个候选文件。{scan['unresolved_candidates']} 个候选路径未识别出可归属的会话，可能是索引、应用状态或同名普通文件。这个数字不能折算成遗漏的会话数。",
-                  "", "coverage_report.json 列出搜索位置、已知格式的处理结果、未识别路径、读取失败原因及通用发现跳过的目录。已识别但缺少时间的对话在 unplaced_sessions.jsonl，归属待确认的对话在 unattributed_sessions.jsonl。"])
+                  "", "coverage_report.json 列出搜索位置、已知格式的处理结果、未识别路径、读取失败原因及通用发现跳过的目录。已识别但缺少时间的对话在 unplaced_sessions.jsonl，归属待确认的对话只计数量，对应的 unattributed_sessions.jsonl 保持为空。"])
     return "\n".join(lines)+"\n"

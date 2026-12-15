@@ -1,4 +1,5 @@
 """Structural offline ingress for role-tagged conversations, independent of the host name."""
+from . import _source_io as source_io
 import hashlib
 import json
 import re
@@ -340,7 +341,7 @@ def markdown_export(path, audit):
     def flush():
         if role is not None:
             messages.append(dict(role=role, timestamp=timestamp, content="".join(body).strip()))
-    with path.open(encoding="utf-8-sig") as stream:
+    with source_io.open_file(path, encoding="utf-8-sig") as stream:
         for line in stream:
             stripped = line.strip()
             delimit = re.match(r"^(`{3,}|~{3,})",stripped)

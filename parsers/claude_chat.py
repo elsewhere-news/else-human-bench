@@ -1,4 +1,5 @@
 """Web and desktop agent conversation exports and local Chromium response snapshots."""
+from . import _source_io as source_io
 import hashlib
 import json
 from collections import Counter, defaultdict
@@ -229,7 +230,7 @@ def _session(obj,path,audit, *, project_observation=None):
 
 def read_discovered(path,audit):
     try:
-        obj=json.loads(path.read_bytes())
+        obj=json.loads(source_io.read_bytes(path))
     except (OSError,ValueError):
         count(audit,"unreadable_json")
         return

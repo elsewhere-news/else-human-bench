@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from collections import defaultdict
 
+from . import _source_io as source_io
 from ._indexeddb import read_stores
 from ._transcript import add_text, close_turn, touch, utc
 from .common import make_turn
@@ -13,20 +14,34 @@ ORIGIN = re.compile(r"^https_(chatgpt\.com|chat\.openai\.com|claude\.ai|www\.dou
 DOUBAO_KEYS = {"samantha-web-chat-message-store","samantha-web-chat-feed-store"}
 
 
-def browser_folders(home):
-    locations = (home/"Library/Application Support",home/".config",home/"AppData/Local",home/"AppData/Roaming")
-    folders = set()
-    for location in locations:
-        if not location.is_dir():
+def profile_dirs(home, *, caches=False):
+    """Known Chromium profile layouts only. Never probe arbitrary applications."""
+    bases = [home/"Library/Application Support", home/".config", home/"AppData/Local", home/"AppData/Roaming"]
+    if caches:
+        bases.extend((home/"Library/Caches", home/".cache"))
+    products = ("Claude", "Claude-3p", "ChatGPT", "Google/Chrome", "Google/Chrome Beta", "google-chrome",
+                "Microsoft/Edge", "Microsoft Edge", "microsoft-edge", "Chromium", "chromium",
+                "BraveSoftware/Brave-Browser", "Arc", "Vivaldi", "Opera Software/Opera Stable")
+    for base in bases:
+        if not source_io.is_dir(base):
             continue
-        # Profile shape varies across Chromium builds. Only the dedicated chat web
-        # origins are candidates; no cross-origin browser databases are opened.
-        for pattern in ("*/IndexedDB/*.indexeddb.leveldb","*/*/IndexedDB/*.indexeddb.leveldb",
-                        "*/*/*/IndexedDB/*.indexeddb.leveldb","*/*/*/*/IndexedDB/*.indexeddb.leveldb"):
-            for p in location.glob(pattern):
-                if ORIGIN.fullmatch(p.name):
-                    folders.add(p)
-    return folders
+        for product in products:
+            app = base/product
+            if not source_io.is_dir(app):
+                continue
+            for root in (app, app/"User Data"):
+                if source_io.is_dir(root):
+                    yield root
+                    yield root/"Default"
+                    for sub in source_io.glob(root, "Profile *"):
+                        if re.fullmatch(r"Profile [0-9]+", sub.name):
+                            yield sub
+
+
+def browser_folders(home):
+    return {p for profile in profile_dirs(home)
+            for p in source_io.glob(profile/"IndexedDB", "*.indexeddb.leveldb")
+            if ORIGIN.fullmatch(p.name) and source_io.is_dir(p)}
 
 
 def _date(value):

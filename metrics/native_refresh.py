@@ -9,6 +9,7 @@ from decimal import Decimal
 from http.client import HTTPException
 from pathlib import Path
 
+from pipeline import local_paths as local
 from .model_prices import PriceCatalog
 from .native_catalog import load_native_catalog
 from .price_refresh import _atomic, _canonical, _writer, default_cache_dir
@@ -142,11 +143,13 @@ def _apply_history(catalog, history):
 
 def native_catalog_for_run(pricing=None, offline=False, cache_dir=None, *, write_cache=True):
     if pricing is not None:
-        data = pricing if isinstance(pricing,dict) else json.loads(Path(pricing).expanduser().read_bytes())
+        data = pricing if isinstance(pricing,dict) else json.loads(local.checked(pricing, missing=False).read_bytes())
         PriceCatalog(data)
         return data, {"mode":"custom", "refresh":"pinned", "as_of":data["as_of"]}
     catalog = load_native_catalog()
     cache = (Path(cache_dir) if cache_dir is not None else default_cache_dir()) / "native-history-v1"
+    local.checked(cache / "history.json", output=True)
+    local.checked(cache / ".refresh.lock", output=True)
     status = {"mode":"native", "refresh":"offline" if offline else "official_sources", "sources":{}}
     lock = _writer(cache) if write_cache and not offline else nullcontext(False)
     with lock as writable:

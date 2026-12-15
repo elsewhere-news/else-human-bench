@@ -1,4 +1,5 @@
 """ChatRecord JSONL for the CLI agent. Source: QwenLM/qwen-code 04942896, chatRecordingService.ts."""
+from . import _source_io as source_io
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -222,9 +223,9 @@ def read_discovered(path, audit):
 
 def parse(home: Path, audit):
     roots = data_roots(home, ".qwen", "QWEN_RUNTIME_DIR", "QWEN_HOME")
-    audit.update(available=any(root.is_dir() for root in roots), claimed_paths=[],
-                 protected_roots=[str(root) for root in roots if root.is_dir()])
+    audit.update(available=any(source_io.is_dir(root) for root in roots), claimed_paths=[],
+                 protected_roots=[str(root) for root in roots if source_io.is_dir(root)])
     for root in roots:
-        for path in sorted((root/"projects").glob("*/chats/*.jsonl")):
+        for path in sorted(source_io.glob(root/"projects", "*/chats/*.jsonl")):
             audit["claimed_paths"].append(str(path))
             yield from read_discovered(path,audit)

@@ -29,6 +29,8 @@ def _snapshot(snap):
         for index, turn in enumerate(s["turns"], 1):
             turn.update(turn_index=index, user_text_status=turn.get("user_text_status", "visible"))
     canon.write_text("".join(json.dumps(s) + "\n" for s in sessions))
+    from tests.semantic_fixtures import bind_local_snapshot
+    bind_local_snapshot(snap)
     return sessions
 
 
