@@ -430,7 +430,8 @@ def _load_selected_views(
     selected = plan.selected_sessions
     sampling_meta = {**plan.metadata, "total_snapshot_sessions": len(sessions),
                      "full_snapshot_gap_stats": compute_snapshot_gap_stats(sessions), "selected_sessions": len(selected),
-                     "filtered_run": clients is not None or session_ids is not None or limit is not None}
+                     "filtered_run": (clients is not None or session_ids is not None or limit is not None
+                                      or raw_telemetry.get("limited_sources") is True)}
     if limit is not None:
         sampling_meta["limit_applied"] = limit
 

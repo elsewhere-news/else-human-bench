@@ -515,7 +515,12 @@ def parse(home, audit):
             root = app_root/client
             if source_io.is_dir(root):
                 _claim(audit,root)
-                folders.extend(sorted(source_io.glob(root/"IndexedDB", "*.indexeddb.leveldb")))
+                # Embedded browsers may cache unrelated sites in the very same
+                # folder as the application. Only admit native chat origins.
+                for store in source_io.glob(root/"IndexedDB", "*.indexeddb.leveldb"):
+                    if (_application(store) in {"manus", "cue"} or
+                            store.name.startswith(("https_manus.im_", "https_www.kimi.com_"))):
+                        folders.append(store)
         for app, kind, pattern in (("Cindy","cindy","cindy-*.db"),
                                    ("MstyStudio","msty_studio","File System/*/t/*/*"),
                                    ("kimi-desktop","kimi_desktop","daimon-share/daimon/agents/*/sessions/hosted-logical/conversations.sqlite"),

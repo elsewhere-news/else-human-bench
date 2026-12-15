@@ -46,6 +46,7 @@ def collect(home, extras, destination, *, env_roots=(), exclude=(), personal=(),
         data, coverage = _collect(home, extras, destination, list(env_roots), scan, sources_only)
     coverage["discovery"].update(
         policy=POLICY, sources_only=sources_only, browser_data=include_browser,
+        limited_sources=bool(sources_only or scan.exclude or os.environ.get("ELSE_BENCH_EXCLUDE")),
         safety_skips=dict(sorted(scan.skipped.items())), confirmed_exports=len(scan.personal))
     return data, coverage
 

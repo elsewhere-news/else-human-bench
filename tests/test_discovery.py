@@ -31,7 +31,7 @@ class Discovery(unittest.TestCase):
             for path in (source, archived, genuine, cache_transcript):
                 path.write_text("{}")
             (run / "eval" / "score_report.json").write_text("{}")
-            with sqlite3.connect(separate_cache / "canary-retry.sqlite") as db:
+            with sqlite3.connect(separate_cache / "canary_cache.recovered.sqlite") as db:
                 db.execute("CREATE TABLE entries(stage_kind, manifest_sha256, prompt_sha256, target_key, payload_json)")
             db.close()
             (desktop / "semantic-test.sqlite").touch()
@@ -47,9 +47,10 @@ class Discovery(unittest.TestCase):
                 self.assertIn(genuine, files)
                 self.assertNotIn(source, files)
                 self.assertNotIn(archived, files)
-                self.assertEqual(reasons.get("bench_artifacts"), 1)
+                self.assertEqual(reasons.get("bench_artifacts"), 2)
                 self.assertIn(source, discover([source])[0])
-                self.assertIn(cache_transcript, discover([separate_cache])[0])
+                self.assertNotIn(cache_transcript, discover([separate_cache])[0])
+                self.assertIn(cache_transcript, discover([cache_transcript])[0])
 
     def test_default_scan_preserves_other_apps_semantic_database_and_explicit_transcript(self):
         from parsers import _discovery

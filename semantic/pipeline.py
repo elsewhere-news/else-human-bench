@@ -329,7 +329,8 @@ def evaluate_snapshot(
     selected = plan.selected_sessions
     session_weights = plan.session_weights
     sampling_meta = dict(plan.metadata)
-    sampling_meta["filtered_run"] = clients is not None or session_ids is not None or limit is not None
+    sampling_meta["filtered_run"] = (clients is not None or session_ids is not None or limit is not None
+                                     or raw_telemetry.get("limited_sources") is True)
     sampling_meta["total_snapshot_sessions"] = len(all_sessions)
     sampling_meta["full_snapshot_gap_stats"] = compute_snapshot_gap_stats(all_sessions)
     if limit is not None:

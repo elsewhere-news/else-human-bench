@@ -69,7 +69,9 @@ def _app_stores(home, native):
                 continue
             key = name.casefold()
             if (key in _OMIT or key.startswith(("com.apple.", "group.com.apple.", ".openclaw-"))
-                    or SECRETS.search(name) or key in {"else-human-bench", ".local"}):
+                    or SECRETS.search(name) or key in {"else-human-bench", ".local", ".config"}
+                    or any(token in key for token in ("smartemail", "outlook", "whatsapp", "telegram",
+                                                       "wechat", "xinwechat", "lark.cli"))):
                 continue
             app = base / name
             if app in native or not source_io.is_dir(app):
@@ -117,6 +119,9 @@ def candidates(home, extras, covered, destination, audit, *, env_roots=(), nativ
         visited.add(root)
         names = set(source_io.names(root))
         if (names.intersection(_RESERVED - {"manifest.json"}) or
+                names.intersection({".semantic-cache-init.lock", ".bridge.lock", ".publish.lock", ".research-consent.json"}) or
+                any(n.startswith(("semantic_cache", "canary_cache")) and n.endswith(".sqlite")
+                    for n in names) or
                 ("eval" in names and {"snapshot", "cache"}.intersection(names))):
             skipped["bench_artifacts"] += 1
             return

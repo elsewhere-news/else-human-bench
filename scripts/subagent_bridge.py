@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                     *(["--export-review"] if args.export_review else []),
                 ],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=False,
             )
             if proc.returncode == 0:

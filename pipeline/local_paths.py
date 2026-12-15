@@ -88,6 +88,9 @@ def _precheck(path, *, output=False):
         home = absolute(Path.home())
         if any(_under(path, home / folder) for folder in ("Desktop", "Documents", "Downloads")):
             raise BlockedPath("redirectable_output")
+        if any(_under(path, home / folder) for folder in (".codex", ".claude", ".kimi-code", ".openclaw",
+                ".qclaw", ".dsh", ".gemini", ".copilot", ".qwen", ".qoder", ".workbuddy", ".qwenworkcn")):
+            raise BlockedPath("client_storage")
     if local_volumes.blocked_volume(path):
         raise BlockedPath("remote_or_unknown_volume")
 

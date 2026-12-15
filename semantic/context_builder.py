@@ -907,4 +907,7 @@ def load_snapshot_sessions(
         identity = hashlib.sha256(manifest_bytes).hexdigest()
     else:
         identity = hashlib.sha256(manifest_bytes + json.dumps([actual, sidecar_present], sort_keys=True).encode()).hexdigest()
-    return sessions, redact_record(json.loads(raw_bytes)) if raw_bytes is not None else {}, identity
+    telemetry = redact_record(json.loads(raw_bytes)) if raw_bytes is not None else {}
+    if manifest.get("limited_sources") is True:
+        telemetry["limited_sources"] = True
+    return sessions, telemetry, identity

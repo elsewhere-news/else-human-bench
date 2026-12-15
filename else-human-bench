@@ -169,6 +169,7 @@ def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1
         pricing, fetch = resolve_catalog(pricing=pricing)
     raw, card = compute(sessions, timezone=window["timezone"], home=logical_home, pricing=pricing)
     raw["source_coverage"] = coverage["measurement"]
+    raw["limited_sources"] = coverage["discovery"].get("limited_sources", False)
     raw["project"] = "else human bench"
     raw["schema_version"] = SCHEMA_VERSION
     raw["l1_revision"] = l1_revision
@@ -253,7 +254,9 @@ def publish_report(destination, sessions, audit, coverage, undated, window, logi
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     checksum.update(chunk)
             manifest[path.name] = dict(bytes=path.stat().st_size, sha256=checksum.hexdigest())
-        header = {"project":"else human bench", "source_policy": POLICY, "schema_version":SCHEMA_VERSION, "l1_revision":audit.get("l1_revision"),
+        header = {"project":"else human bench", "source_policy": POLICY, "schema_version":SCHEMA_VERSION,
+                  "limited_sources": coverage["discovery"].get("limited_sources", False),
+                  "l1_revision":audit.get("l1_revision"),
                   "window":window, "files":manifest}
         if l1_only:
             header["pipeline_mode"] = "l1-only"

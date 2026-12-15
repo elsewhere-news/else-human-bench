@@ -296,6 +296,8 @@ def source_report(coverage, native_runs=None):
         lines.extend(["", "## 本次读取范围", "",
                       f"{mode}。浏览器缓存检查{browser}。明确确认归属的导出文件共 {scan['confirmed_exports']} 个。",
                       "默认不普查桌面、文稿、下载或普通项目。需要补充本人导出时，请单独指定不参与同步的本地文件。"])
+        if scan.get("limited_sources"):
+            lines.append("本次主动限制了采集范围，报告将标明范围受限。")
         if scan.get("safety_skips"):
             lines.extend(["", "下列位置或文件已跳过。每项只计一次，无法由此推断漏掉多少场会话。", ""])
             for reason, number in scan["safety_skips"].items():

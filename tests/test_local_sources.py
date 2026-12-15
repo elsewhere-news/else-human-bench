@@ -520,6 +520,84 @@ class LocalSources(unittest.TestCase):
                 violations.append((path.name,node.lineno,obj))
         self.assertFalse(violations)
 
+    def test_shared_previews_and_unrelated_embedded_origins_are_ignored(self):
+        from tests.test_claude_chat import cache, msg, ORG, SID
+        other = self.home / ".config/Cue/IndexedDB/https_example.org_0.indexeddb.leveldb"
+        write(other / "CURRENT")
+        root = self.home / ".config/Claude/Cache/Cache_Data"
+        cache(root/"sample_0", f"https://claude.ai/api/organizations/{ORG}/chat_conversations/{SID}",
+              {"snapshot":{"conversation_uuid": SID, "chat_messages":[msg("u", "human", 1, "someone else")]}})
+        with self.untouched(other/"CURRENT"):
+            self.cli("--include-browser-data")
+        report = json.loads((self.out/"coverage_report.json").read_bytes())
+        self.assertEqual(report["claude_chat"]["shared_previews_excluded"], 1)
+        self.assertFalse(prompt_markers(self.out))
+
+    def test_omitted_system_roots_are_not_searched_for_programs(self):
+        network = self.root / "OneDrive - Docs"
+        binary = "fixture.exe" if os.name == "nt" else "fixture"
+        write(network / binary)
+        file = write(self.root / "bin" / binary)
+        file.chmod(0o700)
+        with patch.dict(os.environ, {"PATH":os.pathsep.join((str(network), str(file.parent)))}), \
+                self.untouched(network):
+            self.assertEqual(local.find_program("fixture"), str(file))
+
+    def test_user_filtered_scope_reaches_both_sampling_paths(self):
+        from semantic.pipeline import evaluate_snapshot
+        from semantic.subagent_bridge import export_l2_shards
+        from tests.test_resample_census import Fiction
+        source = write(self.root/"individual.json", {"messages":[
+            {"role":"user", "content":f"choice-1-{i}", "timestamp":f"2026-01-02T08:00:0{i}Z"}
+            for i in range(4)]})
+        self.cli("--sources-only", "--personal-export", source, metrics=True)
+        snap, telemetry, _ = load_snapshot_sessions(self.out)
+        self.assertEqual(len(snap), 1)
+        self.assertIs(telemetry["limited_sources"], True)
+        backend = Fiction()
+        cli = evaluate_snapshot(self.out, self.root/"cli", backend, workers=1, batch_mode=False)
+        bridge = export_l2_shards(self.out, self.root/"gui", judge_model=backend.model_id)
+        self.assertIs(cli["score_report"]["sampling"]["filtered_run"], True)
+        self.assertIs(bridge["sampling_meta"]["filtered_run"], True)
+
+    def test_bounded_stream_declines_an_oversized_row_as_a_unit(self):
+        scan = source_io.Scan()
+        with source_io.scanning(scan), patch.object(source_io, "DOCUMENT_LIMIT", 6):
+            rows = source_io.bounded_lines(io.BytesIO(b"a\n0123456\n"), "fixture")
+            self.assertEqual(next(rows), b"a\n")
+            with self.assertRaisesRegex(OSError, "decoded_size_limit"):
+                next(rows)
+        self.assertEqual(scan.skipped["decoded_size_limit"], 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple filesystem policy")
+    def test_macos_process_declines_dataless_retrieval_and_automounts(self):
+        import ctypes
+        local.checked(self.home)
+        system = ctypes.CDLL(None)
+        self.assertEqual(system.getiopolicy_np(3, 0), 1)
+        self.assertEqual(system.getiopolicy_np(5, 0), 1)
+
+    def test_unsafe_model_catalog_is_ignored(self):
+        from semantic.model_router import _discover_codex_candidates
+        target = write(self.root/"other/models_cache.json", [])
+        self.link(self.home/".codex/models_cache.json", target)
+        with self.untouched(target):
+            self.assertEqual(_discover_codex_candidates("l2", "balanced", {}), [])
+
+    def test_model_cache_output_is_blocked_before_sqlite_creation(self):
+        dest = self.home / ".codex/canary.sqlite"
+        with self.assertRaisesRegex(ValueError, "client_storage"):
+            SemanticCache(dest)
+        self.assertFalse(dest.exists())
+
+    def test_manually_excluded_root_skips_input_and_output(self):
+        private = self.root / "custom-root"
+        write(private / "logs/stats.json")
+        with patch.dict(os.environ, {"ELSE_BENCH_EXCLUDE":str(private)}), self.untouched(private):
+            with self.assertRaisesRegex(ValueError, "excluded_root"):
+                local.artifact(private / "report.html")
+            self.assertFalse(source_io.is_file(private / "logs/stats.json"))
+
 
 if __name__ == "__main__":
     unittest.main()
