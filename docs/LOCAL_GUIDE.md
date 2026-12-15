@@ -36,13 +36,13 @@ L1 先在内存中完成会话归属和去重，再对正文、批注、工具�
 
 L2/L3 在 CLI 或 HTTP 发出请求前复检模型输入，GUI 在写分片前复检，旧快照也经过这道检查。规则覆盖认证头和会话 Cookie、私钥块、带密码的连接串、JWT、明确的密钥赋值和命令行参数。厂商前缀包括 OpenAI、Anthropic、Google、Vercel、GitHub、GitLab、AWS、Stripe、Slack、Hugging Face、OpenRouter、Notion、Supabase、npm、PyPI、Telegram、Linear 和 Groq。没有上下文的任意口令可能无法识别。个人材料、普通正文和路径也可能仍包含敏感信息。源日志和已经生成的旧快照、缓存与分片仍需按私有文件保管。GUI 分片需要重新导出后再派发。agent 自身的日志按其留存设置管理。
 
-检查一份已有快照可以运行 `python3 -B scripts/audit_snapshot_credentials.py 快照目录`。它只读扫描顶层 JSON/JSONL、文本和证据库中解压并校验的载荷，只打印分类次数，不生成脱敏副本、不调用模型。
+检查一份已有快照可以运行 `python3 -B scripts/audit_snapshot_credentials.py 快照目录`。它只检查清单中识别出的快照文件和证据库中解压并校验的载荷，只打印分类次数，不生成脱敏副本、不调用模型。
 
 ## 在自己的电脑上运行
 
-单独试用 L1 时，使用 Python 3.10 或更高版本运行 `python3 else-human-bench --l1-only`。这个入口只解析本地日志、去重、保留证据并执行 L1 校验，全程离线。默认结果在 `outputs/l1/`，先打开 `source_coverage.md` 查看覆盖情况。
+单独试用 L1 时，使用 Python 3.10 或更高版本运行 `python3 else-human-bench --l1-only`。这个入口只解析本地日志、去重、保留证据并执行 L1 校验，全程离线。结果路径由终端打印，先打开 `source_coverage.md` 查看覆盖情况。
 
-给其他人试用 M1–M5 时，运行 `python3 scripts/build_trial_kit.py` 生成 `outputs/share/else-human-bench-trial.zip`。解压后运行 `python3 else-human-bench.pyz`，结果摘要在解压目录下的 `outputs/local/card_summary.json`。ZIP 包含独立程序、公开价表和[运行说明](trial.md)。只测试日志解析时，仍可用 `python3 scripts/build_l1_kit.py` 构建[纯 L1 包](l1-trial.md)。
+给其他人试用 M1–M5 时，运行 `python3 scripts/build_trial_kit.py` 生成 `outputs/share/else-human-bench-trial.zip`。解压后运行 `python3 else-human-bench.pyz`，结果摘要位于终端打印的本机应用数据目录。ZIP 包含独立程序、公开价表和[运行说明](trial.md)。只测试日志解析时，仍可用 `python3 scripts/build_l1_kit.py` 构建[纯 L1 包](l1-trial.md)。
 
 运行下列命令可生成本机快照和 M1–M5 统计。要获取完整的五维评测，请按[启动说明](../README.md#一句话开始)继续完成切分和判分。
 
@@ -50,25 +50,46 @@ L2/L3 在 CLI 或 HTTP 发出请求前复检模型输入，GUI 在写分片前�
 ./else-human-bench
 ```
 
-Python 3.10 及以上，无第三方 Python 依赖。Python 3.14 能直接读取 Zstandard 压缩的会话日志。旧版 Python 使用系统已有的 `zstd`，缺少解码器时会尝试只读 SQLite 投影，在覆盖报告中记录降级。部分网页缓存采用 Brotli 压缩，有可用的本地解码器时读取，否则在覆盖报告记录。默认读取当前用户主目录。运行机器需要安装指定时区的 IANA 数据。
+Python 3.10 及以上，无第三方 Python 依赖。Python 3.14 能直接读取 Zstandard 压缩的会话日志。旧版 Python 使用系统已有的 `zstd`，缺少解码器时会尝试只读 SQLite 投影，在覆盖报告中记录降级。部分网页缓存采用 Brotli 压缩，有可用的本地解码器时读取，否则在覆盖报告记录。默认检查本机应用会话目录。运行机器需要安装指定时区的 IANA 数据。
 
 默认起点为上海时间 2026 年 1 月 1 日零点，终点开放。需要分析其他用户或期间时可指定本地目录、时区和边界。结束时间如有给定，采用左闭右开区间。
 
 ```sh
-./else-human-bench --home /path/to/home --timezone Asia/Shanghai --since 2026-01-01 --output ./outputs/local
+./else-human-bench --home /path/to/home --timezone Asia/Shanghai --since 2026-01-01
 ```
 
-对于外置磁盘、自定义数据目录、单个日志或导出文件，可重复传入 `--source`。默认发现和额外位置一起进入处理。程序也会检查 agent 和 XDG 配置中指向主目录之外的受支持存储位置。输出请选专用空目录或本项目之前生成的结果目录。
+## 本机文件与云盘
+
+程序只读原始记录，但操作系统可能在程序打开文件或列出文件夹时从云端取回内容。默认查找本地 agent 会话目录、受支持的配置位置，以及本地应用的 sessions、chats、transcripts 等专用存储，不再递归遍历整个用户主目录。桌面、文稿、下载和普通项目里的零散导出不会自动加入。
+
+**请保留原有云盘设置。** 程序跳过能识别的同步目录、远程与未知挂载、链接、Windows 重解析点以及需要取回的文件和目录。在 macOS 上，本次 Python 进程还会关闭对仅在线文件的自动取回和自动挂载触发。这个设置随进程结束。自定义同步文件夹、公司备份或把自己呈现为普通本地磁盘的第三方驱动可能没有可识别标记。只在确认不参与同步的本机位置运行和保存结果。发现意外传输提示时停止运行，不要用批量复制来补齐来源。
+
+| 需要做什么 | 使用的参数 |
+|---|---|
+| 不读指定位置 | `--exclude 路径`，可重复指定。也可为整个流程设置 `ELSE_BENCH_EXCLUDE`，多个绝对路径按系统搜索路径分隔符连接。 |
+| 增加本人确认的本地导出 | 每个文件单独加 `--personal-export 文件`。只用于已完整保存在本机、内容确属本人的文件。原记录已有归属冲突时仍然排除。 |
+| 只处理指定导出，不查其他会话目录 | 同时加 `--sources-only`。 |
+| 查看其他日志库或文件能否识别 | `--source 路径` 增加一个位置，不能单独证明归属。整目录不会自动获准计分。指定单个文件不再附带读取邻近日志。单文件 SQLite 仅读主库，不含 WAL。 |
+| 核对原机目录结构完整的个人日志副本 | 用 `--home 目录` 指向不参与同步、保留原生应用子目录布局的本地副本。不要把整个团队资料目录作为个人主目录。 |
+| 补充本机浏览器缓存 | 明确选择 `--include-browser-data`。仅限本人使用的配置。会检查支持的 Chromium 浏览器和部分桌面应用缓存的文件头与 URL 键，匹配指定聊天接口后读取缓存正文，并检查指定聊天站点的 IndexedDB。默认关闭。 |
+
+例如只读取你确认过的一份个人导出文件，可在仓库根运行下面的命令。
 
 ```sh
-./else-human-bench --source /path/to/agent-history --source /path/to/conversations.json
+./else-human-bench --sources-only --personal-export /path/to/my/conversations.json --offline
 ```
+
+对话来自混合账号、共享空间或多人导出时，无法仅依据文件格式确认作者。不要为这些材料声明个人归属。带删除标记的文件不读取。备份和重置残留默认跳过，正常的原生历史归档仍按原生协议处理。网络盘和已识别的同步目录不能通过上面的参数强制纳入。
+
+`--offline` 只控制公开价格核验。起止日期在采集之后用于筛选会话，语义抽样上限在这之后生效。两者都不会减少前面的目录检查。模型评测和自愿匿名回传的边界见[启动说明](../skills/else-human-bench/SKILL.md)。
 
 每轮连同该轮发起的工作按人类发言时间归属窗口。窗口只覆盖会话的一部分时，无法分配到单轮的会话级用量单独记入审计。可把冻结副本作为 `--home`，另以 `--logical-home` 指定日志中的原始主目录，让路径统计沿用原位置。默认在线核验使用固定的厂商公开价目网址，不携带本机模型清单、日志、账户或凭据。核验失败时沿用可证的历史区间并记录缺口。使用 `--offline` 读取项目价表及本机已存的官方观测，使用 `--pricing /path/to/pricing_catalog.json` 固定一份快照、跳过联网。
 
 ## 怎么读输出
 
-本地快照和使用统计默认保存在 `outputs/local/`。先在 `source_coverage.md` 查看缺口。用 `coverage_report.json` 中的 `measurement.dated_sessions_in_window_by_client` 核对具体来源和会话数，用 `manifest.json` 的 `window` 核对日期范围，再看 `card_summary.json`。
+程序默认将结果写入当前用户的应用数据目录，避免在仓库或解压位置生成对话副本。macOS 使用 `~/Library/Application Support/else-human-bench`，Windows 使用用户目录下的 `AppData/Local/else-human-bench`，Linux 使用 `~/.local/state/else-human-bench`。单独运行 L1 或本机统计时，默认存入其中的 `outputs/l1/` 或 `outputs/local/`。通过 agent 启动的个人评测由 `--new-run-dir` 在 `runs/` 下创建独立目录。也可用 `--output` 指定一个不参与同步的本机专用空目录。终端会打印实际位置。
+
+先在 `source_coverage.md` 查看缺口。用 `coverage_report.json` 中的 `measurement.dated_sessions_in_window_by_client` 核对具体来源和会话数，用 `manifest.json` 的 `window` 核对日期范围，再看 `card_summary.json`。
 
 完整评测还会生成单独的评测目录。打开 `else-human-bench-report.html` 或 `profile_v1.md` 阅读个人报告，打开 `score_report.json` 核对题型、权重和采集缺口。**个人报告须留在本机。** HTML 首尾的标志都链接到[项目官网](https://elsewhere.news/bench)，可以分享官网链接。
 
@@ -95,7 +116,7 @@ python3 -B scripts/build_report.py --eval-dir "$EVAL_DIR" --snapshot "$SNAP_DIR"
 | `tool_evidence.sqlite` | 大型可见工具参数及回执按内容存储。标准记录里的 SHA-256 可以回读并校验落盘的脱敏载荷 |
 | `source_coverage.md`、`coverage_report.json` | 本机来源清单，区分窗口内会话、时间或归属待确认的记录、纯索引、不可读存储和未识别候选 |
 | `unplaced_sessions.jsonl` | 能确认有人类发言但缺少时间的会话，保留可观测内容 |
-| `unattributed_sessions.jsonl` | 本地存在但无法确认由本机用户发起的会话，例如可公开阅读的网页缓存 |
+| `unattributed_sessions.jsonl` | 兼容旧版文件清单，修订 7 起保持为空。归属不明的记录只在覆盖报告中计数 |
 | `l1_audit.json` | 候选分母、分叉与导入的归属明细、共享/独有轮数、内容指纹和输出校验值 |
 | `validation.json`、`reconciliation.md` | 可复算的核验项，以及这次运行的个人结果和四项沉淀复用统计 |
 | `manifest.json` | 发布完成的各个结果文件字节数与 SHA-256 |
@@ -122,10 +143,9 @@ python3 -B scripts/build_report.py --eval-dir "$EVAL_DIR" --snapshot "$SNAP_DIR"
 
 - agent 的无界面任务（exec）也可能由人直接发起。可核实的定时心跳、与父 agent 启动命令及时刻吻合的后台调用单列在审计中，其余带人类输入的无界面记录保留。
 - 纯副本在审计中标明归属。明确分叉的共享历史计一次，有独立后续人类交互的分支保留独有部分。导入来源缺失时保留可观测的人类记录。相同提示词需要独立佐证才能作为跨会话重复。
-- 发现器结合原生存储适配器和文件格式识别。除了 agent 数据目录，还探查主目录、桌面、文稿、下载及应用数据目录中的结构化会话，支持带角色的 JSON / JSONL、带角色标题的 Markdown 导出、对话树格式的导出记录、会话 ZIP 和带有明确角色及会话字段的 SQLite。已有专用解析器优先处理，保留原始协议里的工具回执、去重线索和计量字段。
-- agent 的来源与存储协议分别记录。同一格式的数据库可以嵌在不同桌面应用里，同一份对话也可能同时出现在本地日志、浏览器缓存和导出文件中。识别过的来源共用去重和统计管道。新增格式可在 `parsers/` 提供 `parse(home, audit)`，并通过 `matches_discovered(path, head)` 与 `read_discovered(path, audit)` 接受任意位置的同格式文件。
-- 已在本机验证过的来源包括命令行会话、桌面任务、工作区数据库、项目转录和部分网页应用的本地缓存。没有专用解析器的 agent 也可以通过上述通用格式进入。
-- 默认发现会在进入仓库的 `outputs/` 前剪枝，并按评测结果、语义缓存或探针缓存等标记跳过其他位置的评测产物目录，即使目录没有顶层 manifest。无关项目单独的 `eval/` 文件夹仍按普通目录处理。需要读取这些位置的合法会话材料时可显式指定 `--source`。凭据、系统隐私目录、依赖、构建产物和一般缓存沿用原有发现限制。专用解析器可针对有会话证据的缓存、浏览器来源与数据库读取。覆盖报告记录实际范围，访问不到的目录、未知格式、仅有标题或密文的内容各自列明。正文字段或执行日志缺失时，以可证实的部分计量。
+- 发现器结合原生存储适配器和文件格式识别，支持 JSON、JSONL、带角色标题的 Markdown、对话树、会话 ZIP 及若干 SQLite 格式。专用解析器优先处理，同一会话的多份证据共用去重管道。新增适配器必须通过 `parsers/_source_io.py` 访问来源，使用 `parsers/_local_sqlite.py` 读取含 WAL 的数据库。
+- `coverage_report.json` 中的 `discovery.safety_skips` 按原因记录排除项。目录被跳过时不会进入清点文件。遇到不可读存储、超出处理预算或缺少必要证据时，先看覆盖报告，不能把跳过的目录数当成缺失的会话数。
+- 既有报告与匿名回执可继续在本地使用。新版本发起模型评测或补做失分分析时，需要修订 7 的快照。先按启动流程重新采集，不要手改旧清单。采集范围和可抽样的会话可能随版本变化。
 
 ## 跨报告比较原生 token 和金额
 
@@ -145,7 +165,7 @@ python3 -B scripts/build_report.py --eval-dir "$EVAL_DIR" --snapshot "$SNAP_DIR"
 
 通过采集和执行质量检查、至少有一道有效题后，计分 v4.1 将五维各按 20% 计入总分。**单维有效样本量满 5 足额计入总分，满 8 才单独显示分数。** 有效样本量为 2 时计入该维观测分的 40%，没有有效题时贡献为 0。即使某个 agent 没有导出相关记录，也保留该维度的 20% 权重。海报中的 7/8 表示距离独立展示还差约一个有效样本，该维已经足额计入。缺少材料不会记成具体题目失败。启动探针用来筛查明显异常，跨模型的可比性仍需单独验证。
 
-v3.0 至 v3.2 系列采用判题规则 3.2、计分 4.1 和抽样口径 7。D4 新增授权监督题，旧版 D4 与本版 D4 不宜直接比较。报告和新版官方海报会注明 D4 实际覆盖了哪类选择。未观察到的另一项既不判失败，也不能据此假定已掌握。主动限定会话范围时，海报会列明实际完成的评测范围。详见[版本与规则](../VERSIONING.md)。
+v3.0 至 v3.3 系列采用判题规则 3.2、计分 4.1 和抽样口径 7。D4 新增授权监督题，旧版 D4 与本版 D4 不宜直接比较。报告和新版官方海报会注明 D4 实际覆盖了哪类选择。未观察到的另一项既不判失败，也不能据此假定已掌握。主动限定会话范围时，海报会列明实际完成的评测范围。详见[版本与规则](../VERSIONING.md)。
 
 ## 核对本次评测用量
 

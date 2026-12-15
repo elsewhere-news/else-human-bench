@@ -1,4 +1,5 @@
 """Read-only wire-format helpers shared by the project transcript and queue adapters."""
+from pipeline.local_paths import BlockedPath
 from . import _source_io as source_io
 import json
 from datetime import datetime, timezone
@@ -17,9 +18,12 @@ def rows(path, audit, *, hasher=None, with_line_number=False):
             stream.seek(0)
             line_number = 0
             while remaining:
-                line = stream.readline(remaining)
+                line = stream.readline(min(remaining, source_io.DOCUMENT_LIMIT + 1))
                 if not line:
                     break
+                if len(line) > source_io.DOCUMENT_LIMIT:
+                    source_io.skip("decoded_size_limit", path)
+                    raise BlockedPath("decoded_size_limit")
                 line_number += 1
                 remaining -= len(line)
                 if hasher is not None:
@@ -33,6 +37,8 @@ def rows(path, audit, *, hasher=None, with_line_number=False):
                     yield (line_number, obj) if with_line_number else obj
                 else:
                     count(audit, "non_object_lines")
+    except BlockedPath:
+        raise
     except OSError as err:
         audit.setdefault("unreadable_files", []).append({"path": str(path), "reason": type(err).__name__})
 

@@ -3,18 +3,17 @@
 Inspect only an entry's short URL key before deciding to read its payload. The
 response-header stream, cookies, history databases and browser logins aren't inputs.
 """
-from pathlib import Path
 from urllib.parse import urlsplit
 import gzip
 import io
 import json
 import re
-import shutil
 import struct
 import subprocess
 import threading
 import zlib
 
+from pipeline.local_paths import find_program
 from . import _source_io as source_io
 from ._browser_chats import profile_dirs
 from ._transcript import count
@@ -85,8 +84,7 @@ def matched_entries(home, audit):
 def _brotli_body(body, audit):
     # Brotli has no magic bytes. Only try it on an eligible endpoint returning a
     # non-JSON body. Node's standard library bounds decoder output before allocation.
-    binary = shutil.which("node") or next(
-        (p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node") if Path(p).is_file()), None)
+    binary = find_program("node", fallback=("/opt/homebrew/bin", "/usr/local/bin"))
     if not binary:
         count(audit,"opaque_binary_response_no_brotli_decoder")
         return None
@@ -149,7 +147,7 @@ def response(path, offset, audit):
             try:
                 from compression import zstd
             except ImportError:
-                binary=shutil.which("zstd")
+                binary=find_program("zstd")
                 if not binary:
                     count(audit,"missing_zstd_decoder")
                     return None

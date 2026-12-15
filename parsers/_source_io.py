@@ -86,7 +86,7 @@ def _check(path):
                 raise local.BlockedPath("excluded_root", excluded)
     if any(p.casefold() in _TRASH or p.casefold().startswith(".trash-") for p in path.parts):
         raise local.BlockedPath("trash", path)
-    if _DELETED.search(path.name):
+    if _DELETED.search(path.name) or any(p.casefold() in (".deleted", "deleted") for p in path.parts[1:-1]):
         raise local.BlockedPath("deleted", path)
     if _BACKUP.search(path.name) and not (scan and path in scan.personal):
         raise local.BlockedPath("backup_or_reset", path)
@@ -229,3 +229,17 @@ def database(path, *, immutable=False):
 
 def single_file():
     return bool(_BOUND.get() and _BOUND.get()[1])
+
+
+def bounded_lines(stream, source, *, limit=None):
+    """Bound expansion before allocating an entire malicious or corrupt record."""
+    remaining = STREAM_LIMIT if limit is None else limit
+    while True:
+        line = stream.readline(min(remaining, DOCUMENT_LIMIT) + 1)
+        if not line:
+            return
+        if len(line) > remaining or len(line) > DOCUMENT_LIMIT:
+            skip("decoded_size_limit", source)
+            raise local.BlockedPath("decoded_size_limit")
+        remaining -= len(line)
+        yield line

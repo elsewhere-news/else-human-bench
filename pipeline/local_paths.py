@@ -123,6 +123,8 @@ def inspect(value, *, output=False, missing=False):
                 actual = actual / name
                 if actual != current:
                     _precheck(actual, output=output)
+                if attributes & 0x10 and local_volumes.windows_sync_root(current):
+                    raise BlockedPath("registered_sync_root", current)
                 if current != path:
                     if not attributes & 0x10:
                         raise NotADirectoryError
@@ -249,3 +251,36 @@ def temporary_root():
     folder = artifact(storage_root() / "tmp")
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     return folder
+
+
+def executable(value, *, remaining_links=12):
+    """Local program search only. POSIX package managers often use symlinks."""
+    try:
+        path, info = inspect(value)
+        if stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK):
+            return str(path)
+    except BlockedPath as exc:
+        if os.name == "posix" and exc.reason == "link" and remaining_links:
+            link = exc.component
+            try:
+                target = link.parent / os.readlink(link)
+                candidate = Path(os.path.normpath(target)) / absolute(value).relative_to(link)
+                return executable(candidate, remaining_links=remaining_links - 1)
+            except (OSError, ValueError):
+                pass
+    except OSError:
+        pass
+    return None
+
+
+def find_program(name, *, fallback=()):
+    """Avoid shutil.which probing a remote PATH entry or searching the working directory."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+        raise ValueError("Expected a local program name")
+    suffixes = (".exe", ".cmd", ".bat", ".com") if os.name == "nt" else ("",)
+    for directory in (*os.environ.get("PATH", "").split(os.pathsep), *fallback):
+        if directory and Path(directory).is_absolute():
+            for suffix in suffixes:
+                if program := executable(Path(directory) / (name + suffix)):
+                    return program
+    return None

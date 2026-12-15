@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -124,19 +123,7 @@ def subscription_cli_env() -> dict[str, str]:
 
 
 def _find_binary(name: str) -> str | None:
-    found = shutil.which(name)
-    if found:
-        return found
-    home = Path.home()
-    candidates = [
-        home / ".local/bin" / name,
-        Path("/opt/homebrew/bin") / name,
-        Path("/usr/local/bin") / name,
-    ]
-    for path in candidates:
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
-    return None
+    return local.find_program(name, fallback=(Path.home() / ".local/bin", "/opt/homebrew/bin", "/usr/local/bin"))
 
 
 def subscription_cli_ready(harness: str, *, find_binary=None, run=None, strict=False) -> bool:

@@ -127,7 +127,7 @@ class CodexReadDiagnostics(unittest.TestCase):
 
     def test_missing_decoder_is_distinguished_from_an_unreadable_file(self):
         (self.root/"sessions"/f"{SID}.jsonl.zst").write_bytes(b"not opened without a decoder")
-        with patch.object(codex, "zstd", None), patch.object(codex.shutil, "which", return_value=None):
+        with patch.object(codex, "zstd", None), patch.object(codex, "find_program", return_value=None):
             audit = self.check_fallback("zst", "decoder_unavailable")
             self.assertEqual(audit["warnings"]["unreadable_rollout_OSError"], 1)
 
@@ -147,7 +147,7 @@ class CodexReadDiagnostics(unittest.TestCase):
         start = subprocess.Popen
         def failed(_argv, **kwargs):
             return start([sys.executable,"-c","import sys; sys.exit(3)"], **kwargs)
-        with patch.object(codex,"zstd",None), patch.object(codex.shutil,"which",return_value="zstd"), \
+        with patch.object(codex,"zstd",None), patch.object(codex,"find_program",return_value="zstd"), \
              patch.object(codex.subprocess,"Popen",side_effect=failed):
             self.check_fallback("zst", "decoder_process_failed")
 
@@ -158,6 +158,6 @@ class CodexReadDiagnostics(unittest.TestCase):
         def header_then_wait(_argv, **kwargs):
             return start([sys.executable,"-c",
                           'import time;print(\'{"type":"session_meta","payload":{"id":"s"}}\',flush=True);time.sleep(2)'], **kwargs)
-        with patch.object(codex,"zstd",None), patch.object(codex.shutil,"which",return_value="zstd"), \
+        with patch.object(codex,"zstd",None), patch.object(codex,"find_program",return_value="zstd"), \
              patch.object(codex.subprocess,"Popen",side_effect=header_then_wait):
             self.assertEqual(codex._meta(path), {"id":"s"})

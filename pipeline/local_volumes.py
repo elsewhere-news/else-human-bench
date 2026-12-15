@@ -133,6 +133,35 @@ def windows_attributes(path):
     return data.dwFileAttributes, data.cFileName
 
 
+@lru_cache(maxsize=1)
+def _sync_root_query():
+    from ctypes import wintypes
+    try:
+        query = ctypes.WinDLL("cldapi").CfGetSyncRootInfoByPath
+    except (OSError, AttributeError):
+        return None
+    query.argtypes = (wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                      ctypes.POINTER(wintypes.DWORD))
+    query.restype = ctypes.c_long
+    return query
+
+
+@lru_cache(maxsize=8192)
+def _registered_directory(path, interval):
+    # Additional coverage for pinned or otherwise ordinary entries underneath
+    # a registered Windows Cloud Files sync root with a user-defined name.
+    query = _sync_root_query()
+    if query is None:
+        return False
+    root_id = ctypes.c_int64()
+    length = ctypes.c_ulong()
+    return query(os.fspath(path), 0, ctypes.byref(root_id), ctypes.sizeof(root_id), ctypes.byref(length)) == 0
+
+
+def windows_sync_root(path):
+    return _registered_directory(path, int(time.monotonic()))
+
+
 _lock = threading.Lock()
 _next_refresh = 0.0
 _mounts = frozenset()

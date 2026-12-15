@@ -299,7 +299,21 @@ def source_report(coverage, native_runs=None):
         if scan.get("safety_skips"):
             lines.extend(["", "下列位置或文件已跳过。每项只计一次，无法由此推断漏掉多少场会话。", ""])
             for reason, number in scan["safety_skips"].items():
-                lines.append(f"- {reason} × {number}")
+                label = {
+                    "sync_folder": "同步目录", "registered_sync_root": "系统登记的同步目录",
+                    "remote_or_unknown_volume": "远程或无法确认的磁盘",
+                    "reparse_point": "Windows 重解析点", "link": "符号链接",
+                    "multiple_links": "有多个硬链接的文件", "special_file": "特殊文件",
+                    "offline": "离线文件", "dataless": "仅在线文件或目录",
+                    "recall_on_open": "打开时需要下载", "recall_on_access": "读取时需要下载",
+                    "backup_or_reset": "备份或重置残留", "deleted": "删除标记", "trash": "回收站",
+                    "outside_selection": "超出指定读取范围", "excluded_root": "主动排除的位置",
+                    "inaccessible": "无法访问", "size_limit": "超过文件读取预算",
+                    "archive_limit": "超过压缩包读取预算", "decoded_size_limit": "超过解码预算",
+                    "wal_copy_limit": "数据库内存备份超限", "depth_limit": "目录层级超限",
+                    "non_transcript": "不支持的来源", "entry_changed": "读取前文件已发生变化",
+                }.get(reason, reason)
+                lines.append(f"- {label} × {number}")
     lines.extend(["", "## 发现记录", "",
                   f"原生解析之外，检查了 {scan['files_probed']} 个候选文件。{scan['unresolved_candidates']} 个候选路径未识别出可归属的会话，可能是索引、应用状态或同名普通文件。这个数字不能折算成遗漏的会话数。",
                   "", "coverage_report.json 列出搜索位置、已知格式的处理结果、未识别路径、读取失败原因及通用发现跳过的目录。已识别但缺少时间的对话在 unplaced_sessions.jsonl，归属待确认的对话只计数量，对应的 unattributed_sessions.jsonl 保持为空。"])

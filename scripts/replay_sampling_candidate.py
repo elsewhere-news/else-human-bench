@@ -18,6 +18,7 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline import local_paths as local
 from scripts.resample_census import (
     CONTROL_DESIGN, CONTROL_LIMITS, MARGINS, REPEATS, VERSIONS, InvalidCensus, _distribution, _scores,
     classify, confidence, load_census, minimum_passes, replay, replay_v6,
@@ -120,7 +121,7 @@ def summarize(experiment, design, rows, start):
 def run(snapshot, eval_dir, output, *, first_seed=0, batches=1):
     if first_seed < 0 or batches < 1:
         raise ValueError("Expected nonnegative start and positive batch count")
-    output = Path(output)
+    output = local.artifact(output)
     if output.exists():
         raise InvalidCensus("Choose a new results directory")
     experiment = Replay(load_census(Path(snapshot), Path(eval_dir)))

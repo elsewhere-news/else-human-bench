@@ -1,7 +1,7 @@
 """Read DSH v4 event streams. Never execute recorded tool calls or extract archives to disk."""
+from pipeline.local_paths import find_program
 from . import _source_io as source_io
 import json
-import shutil
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
@@ -246,7 +246,7 @@ def _read_member(stream, label, audit, stack, *, path=None):
     if magic == MAGIC:
         if zstd is not None:
             stream = stack.enter_context(zstd.open(stream, "rb"))
-        elif path and (binary := shutil.which("zstd")):
+        elif path and (binary := find_program("zstd")):
             proc = stack.enter_context(subprocess.Popen([binary, "-dqc", "--memory=256MB"], stdin=stream,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
             stack.callback(proc.stdout.close)
@@ -254,7 +254,7 @@ def _read_member(stream, label, audit, stack, *, path=None):
         else:
             count(audit, "zstd_decoder_missing")
             return
-    yield from _decode(stream, label, audit)
+    yield from _decode(source_io.bounded_lines(stream, label), label, audit)
 
 
 def read_discovered(path, audit):

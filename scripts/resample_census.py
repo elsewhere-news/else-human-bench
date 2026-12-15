@@ -22,6 +22,7 @@ import time
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline import local_paths as local
 from semantic import L2_SPEC_VERSION, L3_RUBRIC_VERSION, SCORING_VERSION
 from semantic.context_builder import (
     SessionView, SnapshotEvidence, build_session_view, index_session_turns, load_snapshot_sessions,
@@ -184,7 +185,8 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     hashes = {}
 
     def read(name):
-        raw = (eval_dir / name).read_bytes()
+        with local.open_read(eval_dir / name, "rb") as stream:
+            raw = stream.read()
         hashes[name] = hashlib.sha256(raw).hexdigest()
         if name.endswith(".jsonl"):
             return [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -428,7 +430,7 @@ def render_summary(summary):
 
 
 def run(snapshot, eval_dir, output):
-    output = Path(output)
+    output = local.artifact(output)
     if output.exists() and any(output.iterdir()):
         raise InvalidCensus("Choose a new or empty results directory")
     frame = load_census(Path(snapshot), Path(eval_dir))

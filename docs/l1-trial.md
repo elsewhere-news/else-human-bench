@@ -2,7 +2,7 @@
 
 这份试用包只做第一步（L1）。程序从本机保存的 agent 日志或导出文件中整理出你的会话和发言，排除机器派单与重复副本。你可以查看各个 agent 留下了多少记录、哪些记录缺少正文。全程离线，无需模型、API Key 或账户登录，也不会给协作能力打分。
 
-默认扫描当前用户可读取的本地记录，起点为上海时间 2026 年 1 月 1 日。只保存在云端的内容，需先由本人导出到本机才能纳入。
+默认读取本地应用的会话目录，起点为上海时间 2026 年 1 月 1 日。跳过可识别的云盘、网络挂载和仅在线文件。浏览器缓存默认关闭。请将程序和结果放在不参与同步的本机位置。自定义同步和企业备份可能无法识别。
 
 ## 运行
 
@@ -24,13 +24,13 @@ py -3 .\else-human-bench-l1.pyz
 
 ## 看结果
 
-先打开 **`outputs/l1/source_coverage.md`**，查看各来源识别的会话数和缺口。要核对具体来源，请查看同目录 `coverage_report.json` 的 `measurement.dated_sessions_in_window_by_client`。某些来源可能只留下会话索引，或缺少时间记录。不同操作系统和 agent 版本能读到的内容会有差异，以这份报告为准。
+先打开终端提示目录下的 **`source_coverage.md`**，查看各来源识别的会话数和缺口。要核对具体来源，请查看同目录 `coverage_report.json` 的 `measurement.dated_sessions_in_window_by_client`。某些来源可能只留下会话索引，或缺少时间记录。不同操作系统和 agent 版本能读到的内容会有差异，以这份报告为准。
 
 同一目录下，`canonical_sessions.jsonl` 保存整理后的会话，`validation.json` 保存核验结果。
 
 ## 运行选项
 
-通过 `--source "目录或导出文件"` 增加自定义来源，通过 `--output "个人结果目录"` 选择专用空目录。其他选项见 `--help`。
+程序会打印本机应用数据目录下的结果位置。也可用 `--output 路径` 指定不参与同步的空目录。补充本人确认的本地导出用 `--personal-export 文件`，只读取这些文件再加 `--sources-only`。排除自定义同步路径用 `--exclude 路径`。其他选项见 `--help`。
 
 Python 3.14 自带 zstd 解码，较早版本可以使用系统已有的 `zstd`。部分网页缓存可使用本机已有的 Node.js 解码 Brotli。随包提供默认时区的 IANA 时区数据（Asia/Shanghai，2026e）。
 

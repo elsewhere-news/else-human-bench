@@ -71,8 +71,18 @@ def report_prices(args, protected):
     from metrics.price_refresh import default_cache_dir, resolve_catalog
     if args.pricing:
         return resolve_catalog(pricing=local.checked(args.pricing, missing=False))
-    cache = local.checked(default_cache_dir(), output=True)
-    check_output(cache, protected)
+    try:
+        cache = local.checked(default_cache_dir(), output=True)
+        check_output(cache, protected)
+        for name in ("history.json", ".refresh.lock"):
+            local.artifact(cache / "native-history-v1" / name)
+    except ValueError:
+        # A redirected price cache is optional. Preserve collection without
+        # accessing it, and use the packaged history for this run.
+        from metrics.native_catalog import load_native_catalog
+        bundled = load_native_catalog()
+        return bundled, {"mode":"native", "refresh":"offline", "sources":{},
+                         "reason":"cache_path_unavailable", "as_of":bundled["as_of"]}
     return resolve_catalog(offline=args.offline, cache_dir=cache)
 
 
@@ -141,15 +151,15 @@ def run(args):
         "sessions_without_visible_text": sum(s.get("text_observed") is False for s in sessions),
     }
     coverage = portable_locations(coverage, home)
-    unattributed.clear()  # Never persist the text or tool evidence of an unverified owner.
+    del unattributed  # Never persist the text or tool evidence of an unverified owner.
     window = {"since_inclusive": start.isoformat(), "until_exclusive": stop.isoformat() if stop else None,
               "timezone": tz_name, "unit": "human_turn_start"}
     if args.l1_only:
-        publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home,
+        publish_report(destination, sessions, audit, coverage, undated, window, logical_home,
                        l1_only=True)
         return
     price, fetch = report_prices(args, protected)
-    publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home, price, fetch)
+    publish_report(destination, sessions, audit, coverage, undated, window, logical_home, price, fetch)
 
 
 def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1_revision=None):
@@ -185,7 +195,7 @@ def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1
     return raw, card, pricing, source
 
 
-def publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home,
+def publish_report(destination, sessions, audit, coverage, undated, window, logical_home,
                    pricing=None, fetch=None, *, l1_only=False):
     raw = None
     if l1_only:
@@ -214,7 +224,7 @@ def publish_report(destination, sessions, audit, coverage, undated, unattributed
                     digest.update(line)
                     yield line
             save(stage / "canonical_sessions.jsonl", lines())
-            save(stage / "unattributed_sessions.jsonl", (encode(store.pack(s)) for s in unattributed))
+            save(stage / "unattributed_sessions.jsonl", ())  # Empty compatibility file, including on refresh.
             save(stage / "unplaced_sessions.jsonl", (encode(store.pack(s)) for s in undated))
             audit["external_tool_payloads"] = len(store.stored)
             # Count stored field occurrences, including repeated projections, not unique credentials.

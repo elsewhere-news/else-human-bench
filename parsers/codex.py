@@ -1,13 +1,13 @@
 """Decode agent rollouts and the read-only desktop projection of compacted history."""
 from __future__ import annotations
 
+from pipeline.local_paths import find_program
 from . import _source_io as source_io
 import io
 import json
 import os
 import re
 import shlex
-import shutil
 import sqlite3
 import subprocess
 from bisect import bisect_left
@@ -107,11 +107,11 @@ def _stream(path):
         except zstd.ZstdError as exc:
             raise _DecoderFailure('invalid_compressed_data') from exc
     else:
-        binary = shutil.which('zstd')
+        binary = find_program('zstd')
         if not binary:
             raise _DecoderFailure('decoder_unavailable')
         # Open the input ourselves so source permission errors remain identifiable.
-        with source_io.open_file(path, 'rb') as source, subprocess.Popen([binary, '-dqc'], stdin=source,
+        with source_io.open_file(path, 'rb') as source, subprocess.Popen([binary, '-dqc', '--memory=256MB'], stdin=source,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as proc:
             try:
                 with io.BufferedReader(_DecoderOutput(proc)) as data:
@@ -125,7 +125,7 @@ def _stream(path):
 
 def _meta(path):
     with _stream(path) as stream:
-        for _, line in zip(range(3), stream):
+        for _, line in zip(range(3), source_io.bounded_lines(stream, path)):
             record = json.loads(line)
             if record.get('type') == 'session_meta':
                 payload = record['payload']
@@ -913,7 +913,7 @@ def _read_rollout(path, convo, problems):
         # never interpreted as a complete event.
         limit = os.fstat(f.fileno()).st_size if path.suffix != '.zst' else None
         consumed = 0
-        for index, line in enumerate(f, 1):
+        for index, line in enumerate(source_io.bounded_lines(f, path), 1):
             consumed += len(line)
             if limit is not None and consumed > limit:
                 problems['rollout_grew_during_read'] += 1

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -235,10 +234,10 @@ def _export_pdf_chromium(html_path: Path, pdf_path: Path) -> bool:
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        shutil.which("chromium") or "",
-        shutil.which("google-chrome") or "",
+        local.find_program("chromium") or "",
+        local.find_program("google-chrome") or "",
     ]
-    browser = next((b for b in browsers if b and Path(b).is_file()), None)
+    browser = next((path for b in browsers if b and (path := local.executable(b))), None)
     if not browser:
         return False
     with tempfile.TemporaryDirectory(prefix="ehb_pdf_profile_", dir=local.temporary_root()) as tmpdir:
@@ -261,7 +260,7 @@ def _export_pdf_chromium(html_path: Path, pdf_path: Path) -> bool:
 def _export_pdf_macos_webkit(html_path: Path, pdf_path: Path) -> bool:
     if platform.system() != "Darwin":
         return False
-    swift = shutil.which("swift")
+    swift = local.find_program("swift")
     if not swift:
         return False
     with tempfile.NamedTemporaryFile("w", dir=local.temporary_root(), suffix=".swift", delete=False, encoding="utf-8") as fh:

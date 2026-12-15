@@ -470,9 +470,11 @@ class LocalSources(unittest.TestCase):
         native(self.home)
         target = self.root / "WPSDrive" / "cache"
         os.environ["XDG_CACHE_HOME"] = str(target)
-        with self.untouched(target.parent), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with self.untouched(target.parent):
             self.cli(metrics=True)
         self.assertFalse(target.parent.exists())
+        self.assertIn("own text", prompt_markers(self.out))
+        self.assertIn("cache_path_unavailable", (self.out/"raw_telemetry.json").read_text(encoding="utf-8"))
 
     def test_linux_mounts_exclude_network_fuse_autofs_bind_and_unknown(self):
         entries = ["1 1 8:1 / / rw - ext4 disk rw",
@@ -515,8 +517,6 @@ class LocalSources(unittest.TestCase):
                     continue
                 if path.stem == "registry" and obj == "destination":
                     continue
-                if path.stem == "_webcache" and obj == "Path(p)":
-                    continue  # system Node binary
                 violations.append((path.name,node.lineno,obj))
         self.assertFalse(violations)
 
