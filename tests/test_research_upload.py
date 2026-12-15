@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import stat
 import tempfile
 import unittest
@@ -101,6 +102,7 @@ class ResearchUploadTests(unittest.TestCase):
             self.assertNotIn(token, preview)
             with self.assertRaisesRegex(RuntimeError, "No receipt from the receiver") as error:
                 self.invoke("--confirm-upload")
+            self.assertIn("Network connection failed", str(error.exception))
             self.assertNotIn("private transport diagnostic", str(error.exception))
             self.invoke("--preview")
             received = self.invoke("--confirm-upload")
@@ -267,6 +269,38 @@ class ResearchUploadTests(unittest.TestCase):
         ):
             self.assertEqual(submit_anonymous._poster_language(None), "zh-CN")
 
+    def test_poster_network_hint_and_receipt_retry(self):
+        self.file.unlink()
+        self.record("share_and_poster")
+        self.file.write_bytes(self.body)
+        with patch("urllib.request.OpenerDirector.open", side_effect=[
+            Response(self.receipt), urllib.error.URLError("private network detail"),
+            TimeoutError("private network detail"),
+            urllib.error.URLError(ssl.SSLCertVerificationError("private TLS detail")),
+            Response(SYNTHETIC_PNG, status=200, content_type="image/png"),
+        ]) as send:
+            original = self.invoke("--confirm-upload", "--interaction-language", "zh-CN")
+            self.assertNotIn("private network detail", original)
+            uploaded = json.loads(original)
+            self.assertTrue(uploaded["uploaded"])
+            failed = uploaded["poster"]
+            self.assertEqual(failed["status"], "unavailable")
+            self.assertEqual(failed["reason"], "network_error")
+            self.assertIn("科学上网", failed["message"])
+            self.assertIn("--fetch-poster", failed["message"])
+            retry = json.loads(self.invoke("--fetch-poster", "--interaction-language", "en", exit_code=1))
+            self.assertEqual(retry["reason"], "network_error")
+            self.assertIn("VPN", retry["message"])
+            self.assertNotIn("private network detail", retry["message"])
+            tls = self.invoke("--fetch-poster", "--interaction-language", "zh-CN", exit_code=1)
+            self.assertNotIn("network_error", tls)
+            self.assertNotIn("科学上网", tls)
+            self.assertNotIn("private TLS detail", tls)
+            self.assertEqual(json.loads(self.invoke("--fetch-poster"))["status"], "saved")
+            requests = [call.args[0] for call in send.call_args_list]
+            self.assertEqual([r.method for r in requests], ["POST"] + ["GET"] * 4)
+            self.assertEqual(len({r.get_header("Authorization") for r in requests}), 1)
+
     def test_poster_http_failures_preserve_upload_and_allow_get_only_retry(self):
         self.file.unlink()
         self.record("share_and_poster")
@@ -303,6 +337,8 @@ class ResearchUploadTests(unittest.TestCase):
             unknown = json.loads(self.invoke("--fetch-poster", exit_code=1))
             self.assertEqual(unknown["status"], "unavailable")
             unscored = json.loads(self.invoke("--fetch-poster"))
+            for result in (uploaded["poster"], retry, unknown, unscored):
+                self.assertNotIn("network_error", result.values())
             self.assertEqual(unscored["status"], "unscored")
             self.assertFalse(poster.exists())
             self.file.unlink()  # The saved receipt supplies the ID and endpoint.
@@ -319,7 +355,9 @@ class ResearchUploadTests(unittest.TestCase):
             with self.subTest(content_type=content_type):
                 response = Response(image, status=200, content_type=content_type)
                 with patch("urllib.request.build_opener", return_value=SimpleNamespace(open=lambda *a, **kw: response)):
-                    self.assertEqual(json.loads(self.invoke("--fetch-poster", exit_code=1))["status"], "unavailable")
+                    failure = json.loads(self.invoke("--fetch-poster", exit_code=1))
+                    self.assertEqual(failure["status"], "unavailable")
+                    self.assertNotIn("reason", failure)
                 self.assertEqual(poster.read_bytes(), b"previous local image")
         valid = Response(SYNTHETIC_PNG, status=200, content_type="image/png")
         with (
@@ -327,6 +365,7 @@ class ResearchUploadTests(unittest.TestCase):
             patch.object(submit_anonymous.os, "replace", side_effect=OSError("private write details")),
         ):
             output = self.invoke("--fetch-poster", exit_code=1)
+        self.assertNotIn("network_error", output)
         self.assertNotIn("private write details", output)
         self.assertEqual(poster.read_bytes(), b"previous local image")
         self.assertEqual(list(self.file.parent.glob(".bench-poster-*")), [])

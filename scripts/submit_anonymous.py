@@ -11,6 +11,7 @@ import locale
 import os
 import re
 import secrets
+import ssl
 import stat
 import subprocess
 import sys
@@ -242,6 +243,14 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _network_failure(exc: BaseException) -> bool:
+    """Distinguish transport interruption from HTTP responses and TLS errors."""
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(cause, ssl.SSLError):
+        return False
+    return isinstance(cause, (OSError, http.client.IncompleteRead)) or isinstance(exc, urllib.error.URLError)
+
+
 def _receiver_request(request: urllib.request.Request, timeout_seconds: int) -> tuple[int, dict[str, Any] | None]:
     try:
         opener = urllib.request.build_opener(_RejectRedirects())
@@ -253,7 +262,12 @@ def _receiver_request(request: urllib.request.Request, timeout_seconds: int) -> 
         if exc.code == 429:
             raise RuntimeError("The receiver is rate limiting requests (HTTP 429). Retry later with the same local file.") from None
         raise RuntimeError(f"The receiver did not accept this request (HTTP {exc.code}).") from None
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
+        if request.get_method() == "POST" and _network_failure(exc):
+            raise RuntimeError(
+                "No receipt from the receiver. Network connection failed or timed out. "
+                "Retry with the same local submission file and receiver."
+            ) from None
         raise RuntimeError("No receipt from the receiver. Retry with the same local submission file.") from None
     try:
         receipt = _read_json_object(response_body) if len(response_body) <= RECEIPT_MAX_BYTES else None
@@ -338,11 +352,12 @@ def _fetch_poster(
     endpoint: str, submission_id: str, receipt_bearer: str, timeout: int,
     directory: Path, interaction_language: str | None,
 ) -> dict[str, Any]:
+    language = _poster_language(interaction_language)
     request = urllib.request.Request(
         f"{endpoint}/{submission_id}/poster", method="GET",
         headers={
             "Authorization": f"Bearer {receipt_bearer}",
-            "Accept-Language": _poster_language(interaction_language),
+            "Accept-Language": language,
             "User-Agent": f"else-human-bench-submit/{RESEARCH_SCHEMA_VERSION}",
         },
     )
@@ -365,7 +380,15 @@ def _fetch_poster(
                     pass
         return {"status": "unavailable", "status_code": error.code,
                 "message": f"The poster could not be fetched (HTTP {error.code}). {retry}"}
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
+        # Only report a transport failure. Never print the exception, URL or receipt.
+        if _network_failure(exc):
+            hint = (
+                "未能通过当前网络下载官方海报，可能需要科学上网。网络恢复后，凭原回执使用 --fetch-poster 重新领取，无需再次上传。"
+                if language == "zh-CN" else
+                f"Could not download the poster. Your network may require a VPN to reach the poster service. {retry}"
+            )
+            return {"status": "unavailable", "reason": "network_error", "message": hint}
         return {"status": "unavailable", "message": f"The receiver did not return a poster. {retry}"}
 
     if not image.startswith(PNG_SIGNATURE) or len(image) > POSTER_MAX_BYTES:

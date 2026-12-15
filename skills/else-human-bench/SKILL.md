@@ -161,7 +161,12 @@ HTML 的「失分分析」只解释已有判定，不重新评分。区分已达
 "$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload
 ```
 
-收到匹配的入库回执后，程序自动取图并写入 `else-human-bench-poster.png`。交付海报本地路径、个人结果、`anonymous_submission.json` 和撤回命令。回执凭据文件只供程序读取。综合分为空时说明本次没有官方海报。上传超时或限流时可沿用同一个文件和接收地址重试。上传已经成功、取图遇到限流或服务暂不可用时，可凭原回执单独重试取图，并沿用已知的 `--interaction-language`。
+收到匹配的入库回执后，程序自动取图。先交付本地报告和 `anonymous_submission.json`，确认入库后提供撤回命令。回执凭据文件只供程序读取。
+
+- 即使上传命令退出码为 0，也要检查 `poster`。仅在 `status=saved` 时交付 `else-human-bench-poster.png` 的本地路径。综合分为空或 `status=unscored` 时，说明本次没有官方海报，不提示换网络或重试取图。
+- 有综合分且已确认入库，但自动取图的 `poster.reason` 或单独取图的 `reason` 为 `network_error` 时，按对话语言提醒用户「匿名统计已收到，但这台电脑没能下载海报。当前网络可能需要科学上网才能领取。网络恢复后，可凭原回执重新领取，无需重跑评测或再次上传。」
+- 有综合分、上传时因网络中断或超时未收到回执（`Network connection failed`）时，也要提醒可能需要科学上网。说明尚未确认入库，网络恢复后用同一份文件和原接收地址重试上传。不要声称已上传或海报已生成。
+- 限流或服务暂不可用时稍后重试。已确认入库的只用 `--fetch-poster` 取图，沿用原回执、接收地址和已知的 `--interaction-language`。服务返回错误、凭据无效、图片校验或本地保存失败时，说明对应原因，不给出网络切换提示。
 
 ```sh
 "$PY" -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --fetch-poster

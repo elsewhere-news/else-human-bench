@@ -35,6 +35,8 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 
 选择 `share_and_poster` 并成功上传后，程序会自动领取 `else-human-bench-poster.png`。本次没有综合分时，仍可回传统计，但不生成官方海报。agent 可传入 `--interaction-language`，缺省时使用本机语言。
 
+如果本机无法连接海报服务，当前网络可能需要科学上网才能领取海报。已确认上传成功时，网络恢复后只需凭原回执重新取图，无需重跑评测或再次上传。
+
 私有回执文件存放在统计包旁，供上传器读取。以下第一条命令用于重新领取海报，第二条用于撤回已提交的统计。必要时附提交时使用的 `--endpoint`。
 
 ```sh
