@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -24,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from pipeline import local_paths as local
 from pipeline.redaction import redact_data, redact_text
 from .concurrency import is_rate_limit_error
 
@@ -123,19 +123,7 @@ def subscription_cli_env() -> dict[str, str]:
 
 
 def _find_binary(name: str) -> str | None:
-    found = shutil.which(name)
-    if found:
-        return found
-    home = Path.home()
-    candidates = [
-        home / ".local/bin" / name,
-        Path("/opt/homebrew/bin") / name,
-        Path("/usr/local/bin") / name,
-    ]
-    for path in candidates:
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
-    return None
+    return local.find_program(name, fallback=(Path.home() / ".local/bin", "/opt/homebrew/bin", "/usr/local/bin"))
 
 
 def subscription_cli_ready(harness: str, *, find_binary=None, run=None, strict=False) -> bool:
@@ -609,7 +597,7 @@ class CodexCLIBackend(_ModelTransport):
     def _dispatch(self, *, system_prompt: str, user_prompt: str, schema: dict, schema_name: str) -> LLMCallResult:
         t0 = time.monotonic()
         combined_prompt = codex_request_text(system_prompt, user_prompt)
-        with tempfile.TemporaryDirectory(prefix="ehb-codex-judge-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ehb-codex-judge-", dir=local.temporary_root()) as tmp:
             root = Path(tmp)
             schema_path = root / "response.schema.json"
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
@@ -721,7 +709,7 @@ class ClaudeCLIBackend(_ModelTransport):
 
     def _dispatch(self, *, system_prompt: str, user_prompt: str, schema: dict, schema_name: str) -> LLMCallResult:
         t0 = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="ehb-claude-judge-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ehb-claude-judge-", dir=local.temporary_root()) as tmp:
             cmd = self.build_command(system_prompt=system_prompt, schema=schema)
             proc = subprocess.run(
                 cmd,

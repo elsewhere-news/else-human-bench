@@ -24,3 +24,18 @@ def scripted_checks(prompt, tiers=None):
                        "evidence_turns": candidate["event_turn_indices"] if verdict != "NO_OPPORTUNITY" else [],
                        "reason": "Synthetic response"})
     return {"checks": checks}
+
+
+def bind_local_snapshot(folder):
+    """Declare the same source policy as a freshly collected, fictional local snapshot."""
+    from hashlib import sha256
+    from pipeline.inputs import L1_REVISION
+    from pipeline.snapshot_policy import POLICY
+
+    files = {}
+    for name in ("canonical_sessions.jsonl", "raw_telemetry.json", "card_summary.json", "tool_evidence.sqlite"):
+        if (folder / name).is_file():
+            files[name] = {"sha256": sha256((folder / name).read_bytes()).hexdigest()}
+    (folder / "manifest.json").write_text(json.dumps({
+        "project": "else human bench", "source_policy": POLICY, "l1_revision": L1_REVISION, "files": files,
+    }), encoding="utf-8")

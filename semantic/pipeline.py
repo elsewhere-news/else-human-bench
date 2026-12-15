@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+from pipeline import local_paths as local
 from pipeline.redaction import redact_data, redact_text
 
 from . import L3_RUBRIC_VERSION
@@ -36,7 +37,8 @@ from .scoring import CAPTURE_DEGRADED_GAP_RATIO, aggregate_scores, render_profil
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = local.artifact(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
@@ -277,14 +279,14 @@ def evaluate_snapshot(
     progress_cb=None,
 ) -> dict[str, Any]:
     """Run the two sampling stages from a persisted, full local snapshot."""
-    snap = Path(snapshot_dir)
-    out = Path(output_dir)
-    if redact_text(str(out.resolve())) != str(out.resolve()):
+    snap = local.checked(snapshot_dir)
+    out = local.artifact(output_dir)
+    if redact_text(str(out)) != str(out):
         raise ValueError("Choose an evaluation output path without credential-like text.")
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
     all_sessions, raw_telemetry, manifest_sha = load_snapshot_sessions(snap)
 
-    card_path = snap / "card_summary.json"
+    card_path = local.checked(snap / "card_summary.json")
     card_summary = redact_data(json.loads(card_path.read_text(encoding="utf-8"))) if card_path.is_file() else {}
 
     filtered = []
@@ -327,7 +329,8 @@ def evaluate_snapshot(
     selected = plan.selected_sessions
     session_weights = plan.session_weights
     sampling_meta = dict(plan.metadata)
-    sampling_meta["filtered_run"] = clients is not None or session_ids is not None or limit is not None
+    sampling_meta["filtered_run"] = (clients is not None or session_ids is not None or limit is not None
+                                     or raw_telemetry.get("limited_sources") is True)
     sampling_meta["total_snapshot_sessions"] = len(all_sessions)
     sampling_meta["full_snapshot_gap_stats"] = compute_snapshot_gap_stats(all_sessions)
     if limit is not None:

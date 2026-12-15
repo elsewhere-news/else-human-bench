@@ -1,4 +1,5 @@
 """Desktop agent task journals. The sessions DB supplies metadata only."""
+from . import _source_io as source_io
 import json
 import os
 import re
@@ -100,7 +101,7 @@ def _metadata(root, audit):
     db_file = root / "workbuddy.db"
     meta, machines = {}, set()
     unknown_automation_index = False
-    if not db_file.is_file():
+    if not source_io.is_file(db_file):
         return meta, machines, False
     audit.setdefault("claimed_paths", []).append(str(db_file))
     try:
@@ -264,7 +265,7 @@ def _read(path, audit, meta, machines, unverified):
 def read_discovered(path, audit):
     # The native index marks scheduled sessions and stores account associations.
     projects = next((p for p in path.parents if p.name == "projects"), None)
-    if projects and (projects.parent.name in _DIRS or (projects.parent / "workbuddy.db").is_file()):
+    if projects and (projects.parent.name in _DIRS or source_io.is_file(projects.parent / "workbuddy.db")):
         meta, machines, unverified = _metadata(projects.parent, audit)
     else:
         meta, machines, unverified = {}, set(), False
@@ -274,13 +275,13 @@ def read_discovered(path, audit):
 def parse(home: Path, audit: dict):
     roots = {home / item for item in _DIRS}
     configured = os.environ.get("WORKBUDDY_CONFIG_DIR")
-    if configured and Path(configured).is_absolute() and home == Path.home().resolve():
-        roots.add(Path(configured).expanduser().resolve())
-    roots = sorted(p for p in roots if p.is_dir())
+    if configured and Path(configured).is_absolute() and home == Path.home():
+        roots.add(Path(configured))
+    roots = sorted(p for p in roots if source_io.is_dir(p))
     audit.update(available=bool(roots), protected_roots=[str(p) for p in roots], claimed_paths=[])
     for root in roots:
         meta, machines, unverified = _metadata(root, audit)
-        paths = sorted((root / "projects").glob("*/*.jsonl"))
+        paths = sorted(source_io.glob(root / "projects", "*/*.jsonl"))
         count(audit, "session_index_rows", len(meta))
         count(audit, "indexed_sessions_without_journal", len(set(meta) - {p.stem for p in paths}))
         for path in paths:

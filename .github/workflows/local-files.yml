@@ -1,0 +1,43 @@
+name: Local history safety
+
+on:
+  pull_request:
+    paths:
+      - 'else-human-bench'
+      - 'parsers/**'
+      - 'pipeline/**'
+      - 'scripts/**'
+      - 'semantic/**'
+      - 'tests/**'
+      - '.github/workflows/local-files.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  local-files:
+    name: ${{ matrix.os }} · Python ${{ matrix.python }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.10', '3.14']
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify local file access and both self-contained kits
+        run: >-
+          python -B -W error -m unittest -v
+          tests.test_local_sources tests.test_windows_cloud tests.test_discovery tests.test_coverage_gaps
+          tests.test_cli tests.test_l1_only_cli tests.test_l1_trial_kit tests.test_trial_kit
+          tests.test_claude_chat tests.test_desktop_sources tests.test_legacy_credential_audit
+          tests.test_report_delivery

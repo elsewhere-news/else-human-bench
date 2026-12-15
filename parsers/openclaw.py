@@ -1,4 +1,5 @@
-"""Tree-structured agent conversation journal, including rotated .jsonl.reset and .deleted files."""
+"""Tree-structured agent journals. Deleted and backup records are excluded by default."""
+from . import _source_io as source_io
 import json
 import re
 from collections import Counter, defaultdict
@@ -330,17 +331,19 @@ def read_discovered(path, audit):
 
 
 def parse(home: Path, audit: dict):
+    from ._journal import data_roots
     series = [(p,"qclaw" if p.name==".qclaw" else "openclaw")
-              for p in [home/".qclaw",home/".openclaw",*sorted(home.glob(".openclaw-*"))] if p.is_dir()]
+              for p in sorted({home/".qclaw", *data_roots(home, ".openclaw", "OPENCLAW_STATE_DIR"),
+                               *source_io.glob(home, ".openclaw-*")}) if source_io.is_dir(p)]
     audit.update(available=bool(series),claimed_paths=[],protected_roots=[str(p) for p,_ in series])
     for root,label in series:
-        for folder in sorted(root.glob("agents/*/sessions")):
+        for folder in sorted(source_io.glob(root, "agents/*/sessions")):
             index=folder/"sessions.json"
             machine=set()
-            if index.is_file():
+            if source_io.is_file(index):
                 audit["claimed_paths"].append(str(index))
                 try:
-                    mapping=json.loads(index.read_bytes())
+                    mapping=json.loads(source_io.read_bytes(index))
                     if isinstance(mapping,dict):
                         for key,entry in mapping.items():
                             if isinstance(entry,dict) and (
@@ -349,10 +352,10 @@ def parse(home: Path, audit: dict):
                                 machine.add(entry.get("sessionId"))
                 except (OSError,ValueError):
                     count(audit,"unreadable_session_indices")
-            found = sorted(folder.glob("*.jsonl*"))
+            found = sorted(source_io.glob(folder, "*.jsonl*"))
             for p in found:
                 audit["claimed_paths"].append(str(p))
-                if not re.search(r"\.jsonl(?:\.(?:reset|deleted|bak|backup)(?:\..*)?)?$",p.name):
+                if not re.search(r"\.jsonl$",p.name):
                     count(audit,"unrecognized_rotation_or_sidecar")
                     continue
                 count(audit,"transcript_files")

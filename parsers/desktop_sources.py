@@ -1,4 +1,5 @@
 """Local desktop chat storage: native event caches, SQLite transcripts and coverage."""
+from . import _source_io as source_io
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from .common import finish_step, make_step, make_turn
 
 
 def _claim(audit, path):
-    key = "claimed_paths" if path.is_file() else "protected_roots"
+    key = "claimed_paths" if source_io.is_file(path) else "protected_roots"
     audit.setdefault(key, []).append(str(path))
 
 
@@ -221,7 +222,7 @@ def parse_indexed(folders, audit):
         sub = info[loc] = {}
         _claim(audit,folder)
         blobs = folder.with_suffix(".blob")
-        if blobs.is_dir():
+        if source_io.is_dir(blobs):
             _claim(audit,blobs)
         client = _application(folder)
         if _browser_chats.ORIGIN.fullmatch(folder.name) and "manus.im" not in folder.name:
@@ -405,11 +406,11 @@ def _native(path, kind, audit):
 def _manifest_only(path, kind, audit):
     report = audit.setdefault("other_local_stores",{})
     if kind == "floatboat":
-        with path.open("rb") as file:
+        with source_io.open_file(path, "rb") as file:
             sqlite = file.read(16)==b"SQLite format 3\0"
         status = "unrecognized_database" if sqlite else "encrypted_or_unknown_database"
     elif kind == "flowith":
-        obj = json.loads(path.read_bytes())
+        obj = json.loads(source_io.read_bytes(path))
         if not isinstance(obj,list):
             raise ValueError("unsupported task index")
         report[str(path)] = {"client":kind, "status":"task_index_no_speaker_provenance", "task_headers":len(obj),
@@ -457,30 +458,30 @@ def _vscode_record(data, client, source, audit):
 
 
 def _vscode(root, client, audit):
-    if not root.is_dir():
+    if not source_io.is_dir(root):
         return
     sub = audit.setdefault("editor_stores",{}).setdefault(str(root),{})
     candidates = {}
-    workspaces = [root/"User/globalStorage", *sorted((root/"User/workspaceStorage").glob("*"))]
+    workspaces = [root/"User/globalStorage", *sorted(source_io.glob(root/"User/workspaceStorage", "*"))]
     for storage in workspaces:
-        if not storage.is_dir():
+        if not source_io.is_dir(storage):
             continue
-        for file in sorted((storage/"chatSessions").glob("*")):
-            if not file.is_file():
+        for file in sorted(source_io.glob(storage/"chatSessions", "*")):
+            if not source_io.is_file(file):
                 continue
             _claim(audit,file)
             if file.suffix != ".json":
                 sub["unsupported_transcript_files"] = sub.get("unsupported_transcript_files",0)+1
                 continue
             try:
-                row = json.loads(file.read_bytes())
+                row = json.loads(source_io.read_bytes(file))
                 s = _vscode_record(row,client,file,sub)
                 if s:
                     candidates[s["session_id"]] = s
             except (OSError,ValueError,TypeError):
                 sub["unreadable_documents"] = sub.get("unreadable_documents",0)+1
         dbfile = storage/"state.vscdb"
-        if not dbfile.is_file():
+        if not source_io.is_file(dbfile):
             continue
         sub["state_databases"] = sub.get("state_databases",0)+1
         try:
@@ -506,27 +507,32 @@ def _vscode(root, client, audit):
 
 
 def parse(home, audit):
-    folders = list(_browser_chats.browser_folders(home))
+    folders = list(_browser_chats.browser_folders(home)) if source_io.browser_enabled() else []
     for app_root in (home/"Library/Application Support", home/".config", home/"AppData/Roaming"):
         for editor in ("Code","Code - Insiders","VSCodium"):
             yield from _vscode(app_root/editor,editor.lower().replace(" ","_"),audit)
         for client in ("Manus","Cue","kimi-desktop"):
             root = app_root/client
-            if root.is_dir():
+            if source_io.is_dir(root):
                 _claim(audit,root)
-                folders.extend(sorted((root/"IndexedDB").glob("*.indexeddb.leveldb")))
+                # Embedded browsers may cache unrelated sites in the very same
+                # folder as the application. Only admit native chat origins.
+                for store in source_io.glob(root/"IndexedDB", "*.indexeddb.leveldb"):
+                    if (_application(store) in {"manus", "cue"} or
+                            store.name.startswith(("https_manus.im_", "https_www.kimi.com_"))):
+                        folders.append(store)
         for app, kind, pattern in (("Cindy","cindy","cindy-*.db"),
                                    ("MstyStudio","msty_studio","File System/*/t/*/*"),
                                    ("kimi-desktop","kimi_desktop","daimon-share/daimon/agents/*/sessions/hosted-logical/conversations.sqlite"),
                                    ("floatboat","floatboat",".floatboat/app.db"),
                                    ("flowith-os-beta","flowith","data/agent-data/tasks/index.meta.json")):
             base = app_root/app
-            for path in sorted(base.glob(pattern)):
-                if not path.is_file() or (kind=="msty_studio" and not path.name.isdecimal()):
+            for path in sorted(source_io.glob(base, pattern)):
+                if not source_io.is_file(path) or (kind=="msty_studio" and not path.name.isdecimal()):
                     continue
                 try:
                     if kind=="msty_studio":
-                        with path.open("rb") as f:
+                        with source_io.open_file(path, "rb") as f:
                             if f.read(16)!=b"SQLite format 3\0":
                                 continue
                     if kind in ("floatboat","flowith"):
@@ -536,17 +542,17 @@ def parse(home, audit):
                         yield from _native(path,kind,audit)
                 except (OSError,sqlite3.DatabaseError,ValueError) as exc:
                     audit.setdefault("read_errors",{})[str(path)] = type(exc).__name__
-            if base.is_dir() and app != "Cindy":
+            if source_io.is_dir(base) and app != "Cindy":
                 _claim(audit,base)
     # The desktop agent can persist encrypted conversations. Inventory only the actual
     # conversation directories; browser cookies or a CUA service install are not evidence.
     for root in (home/"Library/Application Support/com.openai.chat",home/"Library/Containers/com.openai.chat/Data/Library/Application Support/com.openai.chat"):
-        if root.is_dir():
-            for directory in sorted(root.glob("conversations*")):
-                if directory.is_dir():
+        if source_io.is_dir(root):
+            for directory in sorted(source_io.glob(root, "conversations*")):
+                if source_io.is_dir(directory):
                     audit.setdefault("other_local_stores",{})[str(directory)] = {
                         "client":"chatgpt_desktop","status":"native_store_decoder_unavailable",
-                        "files":sum(p.is_file() for p in directory.rglob("*"))}
+                        "files":sum(source_io.is_file(p) for p in source_io.glob(directory, "**/*"))}
     yield from parse_indexed(folders,audit)
     for key in ("claimed_paths","protected_roots"):
         audit[key] = sorted(set(audit.get(key,[])))

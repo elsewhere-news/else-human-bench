@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
 from semantic.cache import SemanticCache
@@ -185,7 +186,8 @@ def run_calibrate(
     *,
     workers: int = 4,
 ) -> dict:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = local.artifact(output_dir)
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cal_sha = hashlib.sha256(cal_path.read_bytes()).hexdigest()
     cases = _iter_calibration_cases(cal_path)
     ordered: list[dict | None] = [None] * len(cases)
@@ -252,7 +254,7 @@ def run_calibrate(
         "passed_all_gates": (stage_acc >= 0.90 and ev_recall >= 0.90 and chk_acc >= 0.90 and not all_guards),
         "cases": results,
     }
-    (output_dir / "calibration_report.json").write_text(
+    local.artifact(output_dir / "calibration_report.json").write_text(
         json.dumps(redact_data(summary), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     md_lines = [
@@ -278,7 +280,7 @@ def run_calibrate(
             f"{r['event_hits']}/{r['event_total']} | {c_hit}/{c_tot} | "
             f"{'✅' if not r['guard_failures'] else '❌'} |"
         )
-    (output_dir / "calibration_report.md").write_text(redact_text("\n".join(md_lines) + "\n"), encoding="utf-8")
+    local.artifact(output_dir / "calibration_report.md").write_text(redact_text("\n".join(md_lines) + "\n"), encoding="utf-8")
     return summary
 
 
@@ -559,7 +561,8 @@ def run_dual_holdout(
     *,
     workers: int = 2,
 ) -> dict:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = local.artifact(output_dir)
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     views, manifest_items = select_stratified_holdout(local_snapshot, friend_snapshot)
     if not views:
         raise ValueError("No holdout sessions matched the configured strata.")
@@ -600,7 +603,7 @@ def run_dual_holdout(
                 )
             runs.append(run)
             filename = f"profile_v1_annotator_{arm}.md" if len(groups) == 1 else f"profile_v1_{prefix}.md"
-            (output_dir / filename).write_text(run["profile_markdown"], encoding="utf-8")
+            local.artifact(output_dir / filename).write_text(run["profile_markdown"], encoding="utf-8")
         run_a, run_b = runs
         comp = _compare_dual_runs(run_a, run_b)
         group = {"comparison": comp, "score_report_a": run_a["score_report"], "score_report_b": run_b["score_report"]}
@@ -626,10 +629,10 @@ def run_dual_holdout(
             md.append(f"| {cid} | {row['paired']} | {row['unpaired_a']} / {row['unpaired_b']} | "
                       f"{row['same_attribution']} | {row['same_tier']} / {row['both_scored']} | "
                       f"{gap if gap is not None else '缺测'} |")
-    (output_dir / "dual_holdout_report.json").write_text(
+    local.artifact(output_dir / "dual_holdout_report.json").write_text(
         json.dumps(redact_data(bundle), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    (output_dir / "dual_holdout_report.md").write_text(redact_text("\n".join(md) + "\n"), encoding="utf-8")
+    local.artifact(output_dir / "dual_holdout_report.md").write_text(redact_text("\n".join(md) + "\n"), encoding="utf-8")
     return bundle
 
 
@@ -658,6 +661,12 @@ def main(argv: list[str] | None = None) -> int:
     p_dual.add_argument("--workers", type=int, default=2)
 
     args = parser.parse_args(argv)
+    local.check_arguments(args)
+    if args.mode == "dual-holdout":
+        from pipeline.snapshot_policy import require_current
+        require_current(args.local_snapshot)
+        if args.friend_snapshot:
+            require_current(args.friend_snapshot)
     if args.mode == "calibrate":
         backend = create_backend(args.backend, model=args.model, reasoning_effort=args.reasoning_effort)
         summary = run_calibrate(args.calibration, args.output, backend, workers=args.workers)

@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_text
@@ -117,8 +118,7 @@ def _schema_version(payload: dict[str, Any]) -> str | None:
 
 def _read_private_record(path: Path, label: str) -> dict[str, Any]:
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(path, flags), "rb") as file:
+        with local.open_read(path, "rb", limit=RECEIPT_MAX_BYTES) as file:
             info = os.fstat(file.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
@@ -135,6 +135,7 @@ def _read_private_record(path: Path, label: str) -> dict[str, Any]:
 
 def _create_private_record(path: Path, record: dict[str, Any]) -> bool:
     """Install a complete private record once, including under concurrent invocation."""
+    path = local.artifact(path)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -186,10 +187,11 @@ def _load_consent(directory: Path) -> dict[str, Any] | None:
 def _record_consent(directory: Path, decision: str, endpoint: str | None) -> dict[str, Any]:
     if endpoint is not None:
         _validate_endpoint_url(endpoint)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = local.artifact(directory)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     current = _load_consent(directory)
     if current is None:
-        if any((directory / name).exists() for name in (
+        if any(local.artifact(directory / name).exists() for name in (
             "score_report.json", "anonymous_submission.json", "l2_manifest.json", "l2_episodes.jsonl", "l3_manifest.json",
         )):
             raise ValueError("Record the research choice before evaluation in a fresh evaluation directory.")
@@ -367,6 +369,7 @@ def _read_poster_nickname() -> str | None:
 
 
 def _save_poster(path: Path, image: bytes) -> None:
+    path = local.artifact(path)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".bench-poster-", delete=False) as file:
@@ -480,7 +483,7 @@ def _existing_receipt(file_path: Path, cli_endpoint: str | None, *, for_poster: 
             raise ValueError("Invalid submission UUID in the local file.")
         binding = _binding(body, endpoint, CONSENT_VERSION)
         path = _seal_path(file_path, binding, authorized=False)
-    with path.with_suffix(".lock").open("ab") as lock, exclusive_lock(lock):
+    with local.artifact(path.with_suffix(".lock")).open("ab") as lock, exclusive_lock(lock):
         try:
             if authorized:
                 seal = _read_private_record(path, "confirmation")
@@ -552,6 +555,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interaction-language", help="Host interaction language for the official poster (for example, zh-CN)")
     parser.add_argument("--endpoint", help="Override the submission receiver URL")
     args = parser.parse_args(argv)
+    local.check_arguments(args)
 
     if args.poster_nickname_stdin and (
         not (args.confirm_upload or args.fetch_poster) or args.preview or args.dry_run
@@ -662,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         if consent is None:
             raise ValueError("This upload does not fetch a poster. Use --poster-nickname-stdin with --fetch-poster after upload.")
         nickname = _read_poster_nickname()
-    with seal_path.with_suffix(".lock").open("ab") as lock, exclusive_lock(lock):
+    with local.artifact(seal_path.with_suffix(".lock")).open("ab") as lock, exclusive_lock(lock):
         if consent is not None:
             seal = _prepare_upload(seal_path, binding, submission_id, receipt_bearer=consent["receipt_bearer"])
         else:

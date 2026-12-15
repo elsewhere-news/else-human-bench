@@ -85,9 +85,10 @@ def _write_snapshot(snap_dir: Path, sessions: list[dict], raw_telemetry: dict | 
     with (snap_dir / "canonical_sessions.jsonl").open("w", encoding="utf-8") as f:
         for s in sessions:
             f.write(json.dumps(s, ensure_ascii=False) + "\n")
-    (snap_dir / "manifest.json").write_text(json.dumps({"files": {}}, indent=2), encoding="utf-8")
     telemetry = {"M1": {}} if raw_telemetry is None else raw_telemetry
     (snap_dir / "raw_telemetry.json").write_text(json.dumps(telemetry, ensure_ascii=False), encoding="utf-8")
+    from tests.semantic_fixtures import bind_local_snapshot
+    bind_local_snapshot(snap_dir)
 
 
 def _receipt(shard, results):
@@ -1094,7 +1095,11 @@ class SkillBundleSanityTests(unittest.TestCase):
         self.assertIn("开始评测前选择回传方式", text)
         self.assertIn("--record-consent share_and_poster", text)
         self.assertIn("--record-consent local_only", text)
-        self.assertLess(text.index("--record-consent"), text.index('"$PY" -B else-human-bench'))
+        self.assertLess(text.index("回复 **1** 或 **2**"), text.index("--new-run-dir"))
+        self.assertLess(text.index("--new-run-dir"), text.index("--record-consent"))
+        self.assertLess(text.index("--record-consent"), text.index('"$PY" -B else-human-bench --output'))
+        self.assertIn("--sources-only", text)
+        self.assertIn("不要修改云盘", text)
         self.assertIn("--confirm-upload", text)
         self.assertIn("你想展示在海报上的昵称是什么？", text)
         self.assertIn("--poster-nickname-stdin", text)

@@ -39,7 +39,7 @@ class L1OnlyCLI(unittest.TestCase):
         self.source.write_text(json.dumps({"type":"user", "uuid":"input-id",
             "timestamp":"2026-02-01T16:00:00Z", "message":{"content":"synthetic question"}}) + "\n")
         self.source_bytes = self.source.read_bytes()
-        self.env = {**os.environ, "PYTHONDONTWRITEBYTECODE":"1", "XDG_CACHE_HOME":str(self.root / "cache")}
+        self.env = {**os.environ, "HOME":str(self.root), "USERPROFILE":str(self.root), "PYTHONDONTWRITEBYTECODE":"1", "XDG_CACHE_HOME":str(self.root / "cache")}
 
     def cli(self, args, *, guarded=False, check=True):
         command = ([sys.executable,"-B","-c",GUARDED_MAIN,str(CLI)] if guarded else
@@ -49,7 +49,11 @@ class L1OnlyCLI(unittest.TestCase):
 
     def test_standalone_default_has_no_network_or_metrics_and_is_l2_ready(self):
         self.cli([],guarded=True)
-        output=self.root/"outputs/l1"
+        from unittest.mock import patch
+        from pipeline.local_paths import storage_root
+        with patch("pathlib.Path.home", return_value=self.root):
+            output=storage_root()/"outputs/l1"
+        self.assertFalse((self.root/"outputs").exists())
         first=(output/"manifest.json").read_bytes()
         manifest=json.loads(first)
         self.assertEqual(manifest["pipeline_mode"],"l1-only")

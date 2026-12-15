@@ -1,4 +1,5 @@
 """Web and desktop agent conversation exports and local Chromium response snapshots."""
+from . import _source_io as source_io
 import hashlib
 import json
 from collections import Counter, defaultdict
@@ -229,7 +230,7 @@ def _session(obj,path,audit, *, project_observation=None):
 
 def read_discovered(path,audit):
     try:
-        obj=json.loads(path.read_bytes())
+        obj=json.loads(source_io.read_bytes(path))
     except (OSError,ValueError):
         count(audit,"unreadable_json")
         return
@@ -346,12 +347,10 @@ def parse(home: Path, audit: dict):
                     remote[sid][m["uuid"]]=(p,dict(m,timestamp=m.get("created_at") or m.get("timestamp")))
             continue
         if kind=="claude_chat" and "snapshot" in obj:
-            item=obj.get("snapshot")
-            if isinstance(item,dict) and item.get("conversation_uuid")==sid:
-                obj=dict(item,uuid=sid,name=item.get("snapshot_name"))
-            else:
-                count(audit,"empty_shared_snapshot")
-                continue
+            # A shared preview does not establish who wrote the conversation.
+            # Do not use it even to fill gaps in a similarly named local record.
+            count(audit, "shared_previews_excluded")
+            continue
         if kind=="claude_chat" and _native(obj) and obj["uuid"]==sid:
             by_id[sid].append((p,obj))
             count(audit,"claude_response_snapshots")

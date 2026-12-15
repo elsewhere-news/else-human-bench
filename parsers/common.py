@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 from pathlib import PurePath
@@ -49,6 +50,9 @@ def _path(value, cwd):
         return None
     if value.startswith(("-", "{", "[", "http:", "https:", "/dev/", "/proc/", "/sys/")):
         return None
+    # Recorded POSIX paths remain POSIX when the reader runs on Windows.
+    if value.startswith("/") and not value.startswith("//"):
+        return posixpath.normpath(value)
     if value.startswith("~"):
         return os.path.normpath(value)
     if not os.path.isabs(value) and not cwd:

@@ -42,11 +42,14 @@ def offline(event, args):
 sys.addaudithook(offline)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
-out=Path('outputs/l1')
+from pipeline.local_paths import storage_root
+out=storage_root()/'outputs/l1'
+assert not Path('outputs').exists()
 assert json.loads((out/'manifest.json').read_bytes())['pipeline_mode']=='l1-only'
 assert len((out/'canonical_sessions.jsonl').read_bytes().splitlines())==1
 assert not (out/'pricing_catalog.json').exists()
 assert not (out/'raw_telemetry.json').exists()
 """
-            subprocess.run([sys.executable,"-I","-S","-c",check,str(app),"--home",str(home)],cwd=root,
-                           check=True, capture_output=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE":"1"})
+            proc = subprocess.run([sys.executable,"-I","-S","-c",check,str(app),"--home",str(home)],cwd=root,
+                           capture_output=True, env={**os.environ, "HOME":str(root), "USERPROFILE":str(root), "PYTHONDONTWRITEBYTECODE":"1"})
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))

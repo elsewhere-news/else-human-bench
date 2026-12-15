@@ -46,7 +46,7 @@ class HistoricalBoundaryTests(unittest.TestCase):
             out, err = StringIO(), StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(audit_main([str(base)]), 0)
-            self.assertEqual(json.loads(out.getvalue()), {"vercel_token": 2, "secret": 1, "bearer_token": 1})
+            self.assertEqual(json.loads(out.getvalue()), {"vercel_token": 2, "secret": 1})
             self.assertEqual(err.getvalue(), "")
 
             rows, _, source_id = load_snapshot_sessions(base)

@@ -10,18 +10,20 @@ from collections import Counter
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from parsers._discovery import output_mode
 from parsers.registry import collect, check_output, native_roots
+from pipeline.snapshot_policy import POLICY
 from pipeline.cli_diagnostics import RedactingArgumentParser
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_data, redact_text
 from pipeline.redacted_identity import redact_record
 from pipeline.source_records import mirrors
 from pipeline.l1_clean import clean
-from pipeline import evidence_store
+from pipeline import evidence_store, local_paths as local
 from pipeline.inputs import CODEX_SOURCE_LABELS, L1_REVISION, SCHEMA_VERSION, evidence_coverage, prepare_sources
 from pipeline.timezone_data import load_timezone
 from pipeline.validate import verify_l1, verify, markdown, source_report
@@ -67,26 +69,39 @@ def portable_locations(value, home):
 
 def report_prices(args, protected):
     from metrics.price_refresh import default_cache_dir, resolve_catalog
-    cache = default_cache_dir().resolve()
-    writable = not any(cache == p.resolve() or cache.is_relative_to(p.resolve()) for p in protected)
-    return resolve_catalog(pricing=args.pricing, offline=args.offline, cache_dir=cache, write_cache=writable)
+    if args.pricing:
+        return resolve_catalog(pricing=local.checked(args.pricing, missing=False))
+    try:
+        cache = local.checked(default_cache_dir(), output=True)
+        check_output(cache, protected)
+        for name in ("history.json", ".refresh.lock"):
+            local.artifact(cache / "native-history-v1" / name)
+    except ValueError:
+        # A redirected price cache is optional. Preserve collection without
+        # accessing it, and use the packaged history for this run.
+        from metrics.native_catalog import load_native_catalog
+        bundled = load_native_catalog()
+        return bundled, {"mode":"native", "refresh":"offline", "sources":{},
+                         "reason":"cache_path_unavailable", "as_of":bundled["as_of"]}
+    return resolve_catalog(offline=args.offline, cache_dir=cache)
 
 
 def check_output_mode(destination, l1_only):
-    if (destination / "manifest.json").is_file():
-        previous = output_mode(destination, {p.name for p in destination.iterdir()})
+    if local.checked(destination / "manifest.json", output=True).is_file():
+        with local.entries(destination) as entries:
+            previous = output_mode(destination, {p.name for p in entries})
         target = "l1-only" if l1_only else "full"
         if previous and previous != target:
             raise ValueError(f"Output already contains a {previous} snapshot. Choose a separate --output directory for {target}.")
 
 
 def run(args):
-    home = args.home.expanduser().resolve()
-    logical_home = (args.logical_home or home).expanduser().resolve()
-    destination = args.output.expanduser().resolve()
+    home = local.absolute(args.home)
+    logical_home = local.absolute(args.logical_home or home)
+    destination = local.checked(args.output, output=True)
     if redact_text(str(destination)) != str(destination):
         raise ValueError("Choose a snapshot output path without credential-like text.")
-    protected = set().union(*(native_roots(root) for root in {home, logical_home, Path.home().resolve()}))
+    protected = set().union(*(native_roots(root) for root in {home, logical_home, Path.home()}))
     check_output(destination, protected)
     check_output_mode(destination, args.l1_only)
     tz_name = args.timezone or "Asia/Shanghai"
@@ -94,22 +109,26 @@ def run(args):
     start, stop = bound(args.since or "2026-01-01", zone), bound(args.until, zone)
     if stop and stop <= start:
         raise ValueError("--until must be later than --since (exclusive upper bound)")
-    extra_roots = [p.expanduser().resolve() for p in args.source]
+    excluded = [local.absolute(p) for p in args.exclude]
+    if not args.sources_only and not any(local._under(home, p) for p in excluded):
+        local.checked(home, missing=False)
+    personal = {local.absolute(p) for p in args.personal_export}
+    extra_roots = sorted(personal | {local.absolute(p) for p in args.source})
     for root in extra_roots:
+        if any(local._under(root, p) for p in excluded):
+            raise ValueError("A selected source is inside an excluded folder.")
+        local.checked(root)
         if not root.exists():
             raise ValueError(f"Additional source does not exist: {root}")
-    env_roots = []
-    if home == Path.home().resolve():
-        for key in ("CODEX_HOME","CLAUDE_CONFIG_DIR","OPENCLAW_STATE_DIR","XDG_DATA_HOME","XDG_STATE_HOME"):
-            value = os.environ.get(key)
-            if value:
-                root = Path(value).expanduser().resolve()
-                if root.is_dir() and not root.is_relative_to(home) and root not in extra_roots:
-                    env_roots.append(root)
-    data, coverage = collect(home, extra_roots, destination, env_roots=env_roots)
+        if root in personal and not root.is_file():
+            raise ValueError("--personal-export requires one confirmed file, never a directory.")
+        if root in {home, Path.home(), home/"Desktop", home/"Documents", home/"Downloads"}:
+            raise ValueError("Select a dedicated transcript store or a single export.")
+    data, coverage = collect(home, extra_roots, destination, exclude=excluded, personal=personal,
+                             sources_only=args.sources_only, include_browser=args.include_browser_data)
     protected.update(Path(p) for p in coverage["discovery"]["protected_roots"])
     data, undated, unattributed = prepare_sources(data, home)
-    unattributed, unverified_mirrors = mirrors(unattributed)
+    unattributed, _ = mirrors(unattributed)
     data, snapshot_decisions = mirrors(data)
     undated, undated_mirrors = mirrors(undated)
     sessions, audit = clean(data, home=logical_home, since=start, until=stop)
@@ -117,7 +136,7 @@ def run(args):
     audit["l1_revision"] = L1_REVISION
     audit["undated_snapshots"] = undated_mirrors
     audit["same_native_session_snapshots"] = snapshot_decisions
-    audit["unverified_owner_snapshots"] = unverified_mirrors
+    audit["unverified_owner_snapshots"] = []  # Unverified records are counted only.
     coverage["measurement"] = {
         "dated_sessions_outside_window_by_client": audit["human_sessions_outside_window_by_client"],
         "dated_sessions_in_window_by_client": dict(Counter(s["client"] for s in sessions)),
@@ -132,14 +151,15 @@ def run(args):
         "sessions_without_visible_text": sum(s.get("text_observed") is False for s in sessions),
     }
     coverage = portable_locations(coverage, home)
+    del unattributed  # Never persist the text or tool evidence of an unverified owner.
     window = {"since_inclusive": start.isoformat(), "until_exclusive": stop.isoformat() if stop else None,
               "timezone": tz_name, "unit": "human_turn_start"}
     if args.l1_only:
-        publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home,
+        publish_report(destination, sessions, audit, coverage, undated, window, logical_home,
                        l1_only=True)
         return
     price, fetch = report_prices(args, protected)
-    publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home, price, fetch)
+    publish_report(destination, sessions, audit, coverage, undated, window, logical_home, price, fetch)
 
 
 def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1_revision=None):
@@ -149,6 +169,7 @@ def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1
         pricing, fetch = resolve_catalog(pricing=pricing)
     raw, card = compute(sessions, timezone=window["timezone"], home=logical_home, pricing=pricing)
     raw["source_coverage"] = coverage["measurement"]
+    raw["limited_sources"] = coverage["discovery"].get("limited_sources", False)
     raw["project"] = "else human bench"
     raw["schema_version"] = SCHEMA_VERSION
     raw["l1_revision"] = l1_revision
@@ -175,7 +196,7 @@ def full_metrics(sessions, coverage, window, logical_home, pricing, fetch, *, l1
     return raw, card, pricing, source
 
 
-def publish_report(destination, sessions, audit, coverage, undated, unattributed, window, logical_home,
+def publish_report(destination, sessions, audit, coverage, undated, window, logical_home,
                    pricing=None, fetch=None, *, l1_only=False):
     raw = None
     if l1_only:
@@ -188,7 +209,10 @@ def publish_report(destination, sessions, audit, coverage, undated, unattributed
         description = f"{source}（{pricing['as_of']}）"
     if any(not v["passed"] for v in validation):
         raise ValueError(redact_text("Accounting check failed: " + ", ".join(v["name"] for v in validation if not v["passed"])))
+    local.checked(destination, output=True)
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(destination).free < 64 * 1024**2:
+        raise ValueError("Insufficient free space for a new snapshot.")
     digest = hashlib.sha256()
     # Prepare all files before publishing. Writers serialize publication; readers
     # can check the last-published manifest to detect an interrupted generation.
@@ -201,7 +225,7 @@ def publish_report(destination, sessions, audit, coverage, undated, unattributed
                     digest.update(line)
                     yield line
             save(stage / "canonical_sessions.jsonl", lines())
-            save(stage / "unattributed_sessions.jsonl", (encode(store.pack(s)) for s in unattributed))
+            save(stage / "unattributed_sessions.jsonl", ())  # Empty compatibility file, including on refresh.
             save(stage / "unplaced_sessions.jsonl", (encode(store.pack(s)) for s in undated))
             audit["external_tool_payloads"] = len(store.stored)
             # Count stored field occurrences, including repeated projections, not unique credentials.
@@ -230,17 +254,19 @@ def publish_report(destination, sessions, audit, coverage, undated, unattributed
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     checksum.update(chunk)
             manifest[path.name] = dict(bytes=path.stat().st_size, sha256=checksum.hexdigest())
-        header = {"project":"else human bench", "schema_version":SCHEMA_VERSION, "l1_revision":audit.get("l1_revision"),
+        header = {"project":"else human bench", "source_policy": POLICY, "schema_version":SCHEMA_VERSION,
+                  "limited_sources": coverage["discovery"].get("limited_sources", False),
+                  "l1_revision":audit.get("l1_revision"),
                   "window":window, "files":manifest}
         if l1_only:
             header["pipeline_mode"] = "l1-only"
         else:
             header["metrics_revision"] = raw["metrics_revision"]
         save(stage / "manifest.json", [encode(redact_data(header), pretty=True)])
-        with (destination / ".publish.lock").open("ab") as lock, exclusive_lock(lock):
+        with local.checked(destination / ".publish.lock", output=True).open("ab") as lock, exclusive_lock(lock):
             check_output_mode(destination, l1_only)
             for file in [*files, stage / "manifest.json"]:
-                os.replace(file, destination / file.name)
+                os.replace(file, local.checked(destination / file.name, output=True))
     print(redact_text(f"{len(sessions)} canonical human sessions → {destination} · {description}"))
     if not l1_only:
         print(redact_text(f"结果摘要 → {destination / 'card_summary.json'}"))
@@ -253,20 +279,36 @@ def main(argv=None, *, l1_only_default=False, portable=False):
                         help="Save only the cleaned sessions, coverage and evidence. Runs offline.")
     parser.add_argument("--home", type=Path, default=Path.home(), help="User home containing client log directories")
     parser.add_argument("--source", action="append", default=[], type=Path, help="Additional transcript file or store directory; repeat as needed")
+    parser.add_argument("--personal-export", action="append", default=[], type=Path,
+                        help="Include a single local export you confirm contains only your own conversations. Repeat per file.")
+    parser.add_argument("--sources-only", action="store_true",
+                        help="Do not discover home or environment stores. Read only explicitly selected sources.")
+    parser.add_argument("--exclude", action="append", default=[], type=Path,
+                        help="Skip this file or entire subtree before any access. Repeat as needed.")
+    parser.add_argument("--include-browser-data", action="store_true",
+                        help="Also inspect supported local browser profile caches for AI chats.")
+    parser.add_argument("--new-run-dir", action="store_true",
+                        help="Create and print a dedicated local run directory without reading histories.")
     parser.add_argument("--logical-home", type=Path, help="Original home path when reading a frozen copy")
     parser.add_argument("--since", help="Inclusive human turn start (ISO date/time)")
     parser.add_argument("--until", help="Optional exclusive upper bound (ISO date/time)")
     parser.add_argument("--timezone", help="Timezone for dates, naive bounds and active days")
-    parser.add_argument("--output", type=Path, help="Dedicated result directory (full: outputs/local, L1: outputs/l1)")
+    parser.add_argument("--output", type=Path, help="Dedicated local result directory (default: per-user application data)")
     parser.add_argument("--pricing", type=Path, help=argparse.SUPPRESS if l1_only_default else "Use a dated local per-model USD price catalog")
     parser.add_argument("--offline", action="store_true", help=argparse.SUPPRESS if l1_only_default else "Use local official price history without contacting vendors")
     args = parser.parse_args(argv)
     if args.l1_only and args.pricing is not None:
         parser.error("--pricing applies to the full metrics run; L1 only reads local evidence")
-    if args.output is None:
-        root = Path.cwd() if portable or l1_only_default else Path(__file__).resolve().parent
-        args.output = root / "outputs" / ("l1" if args.l1_only else "local")
+    if args.sources_only and (not (args.source or args.personal_export) or args.include_browser_data):
+        parser.error("--sources-only needs explicit sources and cannot enable browser discovery")
     try:
+        if args.new_run_dir:
+            root = local.checked(local.storage_root() / "runs", output=True)
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            print(tempfile.mkdtemp(prefix="run-", dir=root))
+            return
+        if args.output is None:
+            args.output = local.storage_root() / "outputs" / ("l1" if args.l1_only else "local")
         run(args)
     except Exception as exc:
         # Uncaught exceptions can include source paths or text from malformed input.

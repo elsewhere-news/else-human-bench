@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import unicodedata
 
+from pipeline import local_paths as local
 from pipeline.context import branch_context
 from pipeline.redaction import redact_data, redact_text
 from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION, SCORING_VERSION
@@ -229,7 +230,7 @@ def select_cases(report: dict, l3_records: list, eval_dir: Path, snapshot_dir: P
                 or report["l3_rubric_version"] != L3_RUBRIC_VERSION or report["composite"]["final_score_pct"] is None):
             return []
         l3 = _index(l3_records, digest, "l3_rubric_version", L3_RUBRIC_VERSION)
-        with (Path(eval_dir) / "l2_episodes.jsonl").open(encoding="utf-8") as stream:
+        with local.open_read(Path(eval_dir) / "l2_episodes.jsonl", encoding="utf-8") as stream:
             records = (json.loads(line) for line in stream if line.strip())
             l2 = _index(records, digest, "l2_spec_version", L2_SPEC_VERSION)
         if l3.keys() != l2.keys() or len(l3) != report["coverage"]["sessions_evaluated"]:

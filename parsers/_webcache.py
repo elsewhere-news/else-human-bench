@@ -3,18 +3,19 @@
 Inspect only an entry's short URL key before deciding to read its payload. The
 response-header stream, cookies, history databases and browser logins aren't inputs.
 """
-from pathlib import Path
 from urllib.parse import urlsplit
 import gzip
 import io
 import json
 import re
-import shutil
 import struct
 import subprocess
 import threading
 import zlib
 
+from pipeline.local_paths import find_program
+from . import _source_io as source_io
+from ._browser_chats import profile_dirs
 from ._transcript import count
 
 HEADER = 0xfcfb6d1ba7725c30
@@ -24,25 +25,8 @@ ID = r"[0-9a-fA-F-]{36}"
 
 
 def cache_dirs(home):
-    bases = [home/"Library/Application Support",home/"Library/Caches",home/".cache",home/".config",
-             home/"AppData/Local",home/"AppData/Roaming"]
-    # Electron apps, Chromium vendor/product profiles and nested User Data profiles.
-    dirs = set()
-    for base in bases:
-        if not base.is_dir():
-            continue
-        for top in base.iterdir():
-            layouts = [top,top/"User Data"]
-            if top.name.lower() in {"google","bravesoftware","microsoft","vivaldi","arc","operasoftware","opera software","yandex"}:
-                layouts.extend(p for p in top.glob("*") if p.is_dir())
-                layouts.extend(p/"User Data" for p in list(layouts))
-            for root in layouts:
-                locations = [root,root/"Default",*root.glob("Profile *")]
-                for place in locations:
-                    folder = place/"Cache/Cache_Data"
-                    if folder.is_dir():
-                        dirs.add(folder)
-    return sorted(dirs)
+    return sorted({folder for profile in profile_dirs(home, caches=True)
+                   if source_io.is_dir(folder := profile/"Cache/Cache_Data")})
 
 
 def _route(key):
@@ -81,9 +65,9 @@ def matched_entries(home, audit):
     audit["cache_directories_inspected"] = len(scans)
     audit["protected_roots"] = [str(p) for p in scans]
     for folder in scans:
-        for path in sorted(folder.glob("*_0")):
+        for path in sorted(source_io.glob(folder, "*_0")):
             try:
-                with path.open("rb") as stream:
+                with source_io.open_file(path, "rb") as stream:
                     hdr = stream.read(24)
                     if len(hdr)!=24:
                         continue
@@ -100,8 +84,7 @@ def matched_entries(home, audit):
 def _brotli_body(body, audit):
     # Brotli has no magic bytes. Only try it on an eligible endpoint returning a
     # non-JSON body. Node's standard library bounds decoder output before allocation.
-    binary = shutil.which("node") or next(
-        (p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node") if Path(p).is_file()), None)
+    binary = find_program("node", fallback=("/opt/homebrew/bin", "/usr/local/bin"))
     if not binary:
         count(audit,"opaque_binary_response_no_brotli_decoder")
         return None
@@ -143,7 +126,7 @@ def _zstd_stream(binary, body):
 
 def response(path, offset, audit):
     try:
-        with path.open("rb") as stream:
+        with source_io.open_file(path, "rb") as stream:
             size=stream.seek(0,2)
             stream.seek(-24,2)
             magic,flags,_,metadata_size,_ = struct.unpack("<QIIII",stream.read(24))
@@ -164,7 +147,7 @@ def response(path, offset, audit):
             try:
                 from compression import zstd
             except ImportError:
-                binary=shutil.which("zstd")
+                binary=find_program("zstd")
                 if not binary:
                     count(audit,"missing_zstd_decoder")
                     return None

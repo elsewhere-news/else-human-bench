@@ -251,6 +251,9 @@ class HostDetectionAndPaidApiGuardTests(unittest.TestCase):
                        "OPENROUTER_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_USE_BEDROCK")
         env = {key: "fixture-only" for key in billing_vars}
         env["CLAUDE_CODE_OAUTH_TOKEN"] = "synthetic-subscription"
+        fake_home = tempfile.TemporaryDirectory()
+        self.addCleanup(fake_home.cleanup)
+        env.update(HOME=fake_home.name, USERPROFILE=fake_home.name)
         routes = [(CodexCLIBackend(binary="codex"), "Popen"),
                   (ClaudeCLIBackend(binary="claude"), "run")]
         with patch.dict(os.environ, env, clear=True), patch("semantic.llm_client._detect_codex_disable_flags", return_value=()):

@@ -1,6 +1,7 @@
 """Read DSH v4 event streams. Never execute recorded tool calls or extract archives to disk."""
+from pipeline.local_paths import find_program
+from . import _source_io as source_io
 import json
-import shutil
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
@@ -245,15 +246,15 @@ def _read_member(stream, label, audit, stack, *, path=None):
     if magic == MAGIC:
         if zstd is not None:
             stream = stack.enter_context(zstd.open(stream, "rb"))
-        elif path and (binary := shutil.which("zstd")):
-            proc = stack.enter_context(subprocess.Popen([binary, "-dqc", "--", str(path)],
+        elif path and (binary := find_program("zstd")):
+            proc = stack.enter_context(subprocess.Popen([binary, "-dqc", "--memory=256MB"], stdin=stream,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
             stack.callback(proc.stdout.close)
             stream = proc.stdout
         else:
             count(audit, "zstd_decoder_missing")
             return
-    yield from _decode(stream, label, audit)
+    yield from _decode(source_io.bounded_lines(stream, label), label, audit)
 
 
 def read_discovered(path, audit):
@@ -262,12 +263,15 @@ def read_discovered(path, audit):
     count(audit, "discovered_files")
     try:
         with ExitStack() as stack:
-            f = stack.enter_context(path.open("rb"))
+            f = stack.enter_context(source_io.open_file(path, "rb"))
             magic = f.read(4)
             f.seek(0)
             if magic == b"PK\x03\x04":
                 archive = stack.enter_context(ZipFile(f))
                 members = sorted(n for n in archive.namelist() if n.endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")))
+                if sum(entry.file_size for entry in archive.infolist()) > source_io.ARCHIVE_LIMIT:
+                    source_io.skip("archive_limit", path)
+                    return
                 if not members:
                     count(audit, "unsupported_format")
                 for name in members:
@@ -282,15 +286,15 @@ def read_discovered(path, audit):
 
 def parse(home, audit):
     root = Path(home) / ".dsh" / "sessions"
-    audit["available"] = root.is_dir()
+    audit["available"] = source_io.is_dir(root)
     represented = set()
-    for path in sorted(root.glob("**/session.v*.jsonl*")):
-        if path.is_file():
+    for path in sorted(source_io.glob(root, "**/session.v*.jsonl*")):
+        if source_io.is_file(path):
             for session in read_discovered(path, audit):
                 represented.add(session["session_id"])
                 yield session
     projection_root = Path(home) / ".dsh" / "storages" / "session_projcache"
-    for path in sorted(projection_root.glob("**/session-*.json")):
+    for path in sorted(source_io.glob(projection_root, "**/session-*.json")):
         audit.setdefault("claimed_paths", []).append(str(path))
         sid = path.stem.removeprefix("session-")
         if sid in represented or path.stem in represented:

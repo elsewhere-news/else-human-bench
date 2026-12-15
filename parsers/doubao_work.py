@@ -6,6 +6,7 @@ https://github.com/alibaba/loongsuite-pilot/tree/3d9f44c08a2cb96d8a3878f1c6c69b2
 The shape under .sessions is product-specific. Product tasks, child trajectories,
 ordinary app chat, and Feishu group chat are independent sources.
 """
+from . import _source_io as source_io
 import json
 import re
 from collections import Counter, defaultdict
@@ -81,7 +82,7 @@ def _wall_clock(raw, path):
 
 
 def _demands(file, audit):
-    if not file.is_file() or file.is_symlink():
+    if not source_io.is_file(file):
         return []
     _claim(file, audit)
     demands = []
@@ -95,7 +96,7 @@ def _demands(file, audit):
             count(audit, "empty_or_injected_demands")
 
     try:
-        with file.open(encoding="utf-8-sig") as source:
+        with source_io.open_file(file, encoding="utf-8-sig") as source:
             for line in source:
                 delim = re.match(r"^\s*(`{3,}|~{3,})", line)
                 if delim:
@@ -121,14 +122,12 @@ def _sdk_events(root, audit):
     starts, results = defaultdict(set), defaultdict(set)
     actors = defaultdict(set)
     log_dir = root / "sdk_storage/log"
-    if log_dir.is_symlink() or log_dir.parent.is_symlink():
-        return {}, {}
-    for path in sorted(log_dir.glob("saman*.log")):
-        if path.is_symlink() or not LOG.fullmatch(path.name):
+    for path in sorted(source_io.glob(log_dir, "saman*.log")):
+        if not LOG.fullmatch(path.name):
             continue
         _claim(path, audit)
         try:
-            with path.open("rb") as f:
+            with source_io.open_file(path, "rb") as f:
                 for line in f:
                     payload = line.partition(b"] ")[2]
                     office = payload.startswith(b"[neotix] [office-api-logger] ") and b'"eventName"' in payload
@@ -226,7 +225,7 @@ def _sdk_events(root, audit):
 
 def _entries(folder, audit):
     trajectory = folder / "trajectory.jsonl"
-    if not trajectory.is_file() or trajectory.is_symlink():
+    if not source_io.is_file(trajectory):
         return []
     _claim(trajectory, audit)
     return rows(trajectory, audit)
@@ -319,7 +318,7 @@ def _native(path, receipts, sdk, audit, allow_callbacks=True):
     if not MAIN.fullmatch(actor.name):
         count(audit, "child_trajectories_excluded")
         return
-    if any(parent.is_symlink() for parent in [path, *path.parents[:8]]):
+    if not source_io.is_file(path):
         count(audit, "symlink_sources_skipped")
         return
     demands = _demands(path.parent/"assignment.md", audit)
@@ -392,7 +391,7 @@ def _native(path, receipts, sdk, audit, allow_callbacks=True):
 
 def matches_discovered(path, head):
     layout = _layout(path)
-    return bool(layout and (path.name=="trajectory.jsonl" or not (path.parent/"trajectory.jsonl").is_file()))
+    return bool(layout and (path.name=="trajectory.jsonl" or not source_io.is_file(path.parent/"trajectory.jsonl")))
 
 
 def read_discovered(path, audit):
@@ -401,22 +400,22 @@ def read_discovered(path, audit):
 
 def _product(root, namespace, client, audit):
     sdk, receipts = _sdk_events(root,audit)
-    profiles = [p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
+    profiles = [p for p in source_io.glob(root, "*") if source_io.is_dir(p)
                 and (p.name=="Default" or re.fullmatch(r"Profile \d+",p.name))]
     native = defaultdict(list)
     for profile in sorted(profiles):
         sessions = profile/namespace/"agent_mode/workspace/.sessions"
-        if not sessions.is_dir():
+        if not source_io.is_dir(sessions):
             continue
-        for file in sorted(sessions.glob("*/agents/*/system/trajectory.jsonl")):
+        for file in sorted(source_io.glob(sessions, "*/agents/*/system/trajectory.jsonl")):
             _claim(file,audit)
             if MAIN.fullmatch(file.parents[1].name):
                 native[file.parents[3].name].append(file)
             else:
                 count(audit,"child_trajectories_excluded")
-        for file in sorted(sessions.glob("*/agents/*/system/assignment.md")):
+        for file in sorted(source_io.glob(sessions, "*/agents/*/system/assignment.md")):
             _claim(file,audit)
-            if not file.with_name("trajectory.jsonl").is_file() and MAIN.fullmatch(file.parents[1].name):
+            if not source_io.is_file(file.with_name("trajectory.jsonl")) and MAIN.fullmatch(file.parents[1].name):
                 native[file.parents[3].name].append(file)
     for cid, files in native.items():
         if len(files)>1:
@@ -448,7 +447,7 @@ def _product(root, namespace, client, audit):
 def parse(home, audit):
     for product, namespace in (("DoubaoWork",".doubaowork"),("Doubao",".doubao")):
         for root in (home/"Library/Application Support"/product, home/"AppData/Local"/product/"User Data"):
-            if root.is_dir() and not root.is_symlink():
+            if source_io.is_dir(root):
                 audit.setdefault("protected_roots",[]).append(str(root))
                 yield from _product(root,namespace,NAMESPACES[namespace],audit)
     audit["available"]=bool(audit.get("protected_roots"))

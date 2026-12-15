@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from metrics.facts import TOKEN_FIELDS
+from pipeline import local_paths as local
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_data, redact_text
 
@@ -139,10 +140,11 @@ def _get_install_dedup_hash(*, enabled: bool = True, cache_path: Path | None = N
     from .pipeline import _atomic_write_text
 
     path = cache_path if cache_path is not None else Path.home() / ".cache/else-human-bench/anon_install_id"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = local.artifact(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     no_follow = getattr(os, "O_NOFOLLOW", 0)
     nonblocking = getattr(os, "O_NONBLOCK", 0)
-    lock = path.with_name(f".{path.name}.lock")
+    lock = local.artifact(path.with_name(f".{path.name}.lock"))
     with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | no_follow | nonblocking, 0o600), "r+b") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("Invalid anonymous installation cache lock.")
@@ -1266,9 +1268,10 @@ def load_bound_snapshot(report: dict, snapshot_dir: Path | str, *, project_sessi
 def _save_research_package(target: Path, payload: dict) -> dict:
     from .pipeline import _atomic_write_text
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = local.artifact(target)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = target.with_name(f".{target.name}.lock")
-    with lock_path.open("ab") as lock, exclusive_lock(lock):
+    with local.artifact(lock_path).open("ab") as lock, exclusive_lock(lock):
         previous_text = None
         try:
             previous_text = target.read_text(encoding="utf-8")
@@ -1297,14 +1300,14 @@ def build_and_save_submission(
 ) -> tuple[dict[str, Any], Path]:
     """Write a privacy-audited submission using the evaluation and its v3 source snapshot."""
     edir = Path(eval_dir)
-    score_report = json.loads((edir / "score_report.json").read_text(encoding="utf-8"))
+    score_report = json.loads(local.checked(edir / "score_report.json").read_text(encoding="utf-8"))
     # The v3 wire format carries both historical and fixed-denominator scores.
     is_research = str(score_report.get("scoring_version", "")).split(".")[0] in {"3", "4"}
     if is_research and snapshot_dir is None:
         raise ValueError("Research submissions require M1 telemetry. Supply the bound Phase 1 --snapshot.")
-    with (edir / "l2_episodes.jsonl").open(encoding="utf-8") as fh:
+    with local.open_read(edir / "l2_episodes.jsonl", encoding="utf-8") as fh:
         l2_sessions = [json.loads(l) for l in fh if l.strip()]
-    with (edir / "l3_judgements.jsonl").open(encoding="utf-8") as fh:
+    with local.open_read(edir / "l3_judgements.jsonl", encoding="utf-8") as fh:
         l3_sessions = [json.loads(l) for l in fh if l.strip()]
 
     if is_research:
@@ -1319,7 +1322,7 @@ def build_and_save_submission(
         )
 
     scope = {"raw_telemetry": raw_telemetry, "execution_mode": execution_mode, "host_harness": host_harness}
-    target = Path(output_path) if output_path is not None else (edir / "anonymous_submission.json")
+    target = local.artifact(output_path if output_path is not None else edir / "anonymous_submission.json")
     if is_research:
         _require_research_telemetry(raw_telemetry)
         install_dedup_hash = _get_install_dedup_hash(enabled=install_id_enabled)

@@ -1,4 +1,5 @@
 """The desktop agent stores a native transcript, SDK audit stream, and desktop metadata for a conversation."""
+from . import _source_io as source_io
 import json
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from .common import make_turn
 
 def _metadata(path, audit):
     try:
-        obj = json.loads(path.read_bytes())
+        obj = json.loads(source_io.read_bytes(path))
         return obj if isinstance(obj, dict) else {}
     except (ValueError, OSError):
         count(audit, "unreadable_metadata")
@@ -18,12 +19,12 @@ def _metadata(path, audit):
 
 def _desktop_meta(app, home, audit):
     root = app / "claude-code-sessions"
-    for p in sorted(root.glob("*/*/*.json")):
+    for p in sorted(source_io.glob(root, "*/*/*.json")):
         audit["claimed_paths"].append(str(p))
         item = _metadata(p, audit)
         sid = item.get("cliSessionId")
-        if isinstance(sid, str) and "/" not in sid:
-            key = "code_index_has_native_body" if any((home/".claude/projects").glob("*/"+sid+".jsonl")) else "code_index_no_visible_body"
+        if isinstance(sid, str) and sid and all(c.isalnum() or c in "-_" for c in sid):
+            key = "code_index_has_native_body" if any(source_io.glob(home/".claude/projects", "*/"+sid+".jsonl")) else "code_index_no_visible_body"
             count(audit, key)
 
 
@@ -32,7 +33,7 @@ def _merged(native, mirror, audit):
     ids = {r.get("uuid") for r in items if r.get("uuid")}
     observed = []
     terminal_ids = set()
-    if mirror.is_file():
+    if source_io.is_file(mirror):
         for r in rows(mirror, audit):
             if r.get("parent_tool_use_id"):
                 continue
@@ -65,11 +66,11 @@ def _merged(native, mirror, audit):
 
 def _parse_group(d, audit, spawned, usage_ids):
     metadata_file = d.with_suffix(".json")
-    meta = _metadata(metadata_file, audit) if metadata_file.is_file() else {}
+    meta = _metadata(metadata_file, audit) if source_io.is_file(metadata_file) else {}
     mirrors = d / "audit.jsonl"
-    paths = sorted((d / ".claude/projects").rglob("*.jsonl"))
+    paths = sorted(source_io.glob(d / ".claude/projects", "**/*.jsonl"))
     for p in [*paths, mirrors, metadata_file]:
-        if p.is_file():
+        if source_io.is_file(p):
             audit["claimed_paths"].append(str(p))
     native = []
     for p in paths:
@@ -111,13 +112,13 @@ def parse(home: Path, audit: dict):
     apps = [home / "Library/Application Support" / name for name in ("Claude","Claude-3p")]
     apps.extend([home/".config/Claude",home/"AppData/Roaming/Claude"])
     audit["claimed_paths"] = []
-    audit["protected_roots"] = [str(p) for p in apps if p.is_dir()]
+    audit["protected_roots"] = [str(p) for p in apps if source_io.is_dir(p)]
     groups, spawned, usage_ids = [], {}, set()
     for app in apps:
         _desktop_meta(app,home,audit)
         root = app / "local-agent-mode-sessions"
-        folders = {p if p.is_dir() else p.with_suffix("") for p in root.glob("*/*/local_*")
-                   if p.is_dir() or p.suffix==".json"}
+        folders = {p if source_io.is_dir(p) else p.with_suffix("") for p in source_io.glob(root, "*/*/local_*")
+                   if source_io.is_dir(p) or p.suffix==".json"}
         groups.extend(sorted(folders))
     audit.update(available=bool(groups), session_folders=len(groups))
     for group in groups:

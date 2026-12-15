@@ -1,13 +1,15 @@
 """Read a stable local database and WAL without writing client data to files."""
+from . import _source_io as source_io
 from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 
 def _identity(path):
     try:
-        stat = path.stat()
+        stat = source_io.file_stat(path)
     except FileNotFoundError:
         return None
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
@@ -21,10 +23,14 @@ def _abort_busy(status, remaining, total):
 
 @contextmanager
 def read_database(path, audit):
+    isolated = source_io.single_file()
+    path = source_io.database(path, immutable=isolated)
     wal = Path(str(path) + "-wal")
-    wal_state = _identity(wal)
+    wal_state = None if isolated else _identity(wal)
+    if isolated:
+        audit["isolated_main_db_only"] = audit.get("isolated_main_db_only", 0) + 1
     has_wal = bool(wal_state and wal_state[1])
-    uri = ":memory:" if has_wal else path.resolve().as_uri() + "?mode=ro&immutable=1"
+    uri = ":memory:" if has_wal else path.as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         if has_wal:
             # In WAL mode an ordinary read-only connection can update the client's
@@ -32,15 +38,23 @@ def read_database(path, audit):
             # gives SQLite a private in-process WAL index. Because cooperating
             # writers do not see this reader, verify stability across each backup.
             vfs = "win32-none" if os.name == "nt" else "unix-none"
-            uri = path.resolve().as_uri() + "?mode=ro&vfs=" + vfs
+            uri = path.as_uri() + "?mode=ro&vfs=" + vfs
+            deadline = time.monotonic() + 30
             for _ in range(3):
+                source_io.database(path)
                 before = _identity(path), _identity(wal)
                 try:
                     with closing(sqlite3.connect(uri, uri=True, timeout=0)) as src:
                         src.execute("PRAGMA locking_mode=EXCLUSIVE")
                         src.execute("PRAGMA query_only=ON")
                         src.execute("PRAGMA trusted_schema=OFF")
-                        src.backup(db, progress=_abort_busy, sleep=0)
+                        page_size = src.execute("PRAGMA page_size").fetchone()[0]
+                        def guard(status, remaining, total):
+                            _abort_busy(status, remaining, total)
+                            if total * page_size > source_io.WAL_COPY_LIMIT or time.monotonic() > deadline:
+                                source_io.skip("wal_copy_limit", path)
+                                raise OSError("Read-only snapshot budget exceeded")
+                        src.backup(db, pages=128, progress=guard, sleep=0)
                 except sqlite3.Error:
                     if before == (_identity(path), _identity(wal)):
                         raise

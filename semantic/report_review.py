@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 
+from pipeline import local_paths as local
 from pipeline.redaction import redact_text
 from scripts.submit_anonymous import (
     _create_private_record, _load_consent, _read_json_object, _read_private_record,
@@ -44,8 +45,7 @@ suggestion 只写一句当事人下次可以直接对 AI 说的话，针对这�
 
 
 def _read_local(path, limit):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    with local.open_read(path, "rb", limit=limit) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError("Invalid local record")
@@ -162,7 +162,7 @@ class _ClaudeReviewer(llm_client.ClaudeCLIBackend):
         del command[pos:pos + 2]
         command.extend(["--strict-mcp-config", "--disallowedTools", "mcp__*", "--max-turns", "1"])
         started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="ehb-review-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ehb-review-", dir=local.temporary_root()) as tmp:
             proc = self.run(command, cwd=tmp, input=user_prompt, text=True,
                             capture_output=True, timeout=self.timeout_seconds, check=True)
         envelope = _read_json_object(proc.stdout.encode())
@@ -215,7 +215,7 @@ def _reserve(folder, digest, mode):
 def export_host_review(cases, report, eval_dir) -> Path | None:
     """Return a new prompt once. A missing path means do not dispatch any worker."""
     try:
-        folder = Path(eval_dir)
+        folder = local.artifact(eval_dir)
         evidence, digest = _prepare(cases, report, folder)
         route = report["routing"]
         if (route["execution_mode"] != "host_subagent" or route["l3_model"] != report["l3_model"]
@@ -224,7 +224,7 @@ def export_host_review(cases, report, eval_dir) -> Path | None:
         binding = _reserve(folder, digest, "host_subagent")
         if not binding:
             return None
-        path = folder / "report_review_prompt.json"
+        path = local.artifact(folder / "report_review_prompt.json")
         packet = _prompt(evidence, binding, host=True)
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as f:
             f.write(packet)
@@ -236,25 +236,25 @@ def export_host_review(cases, report, eval_dir) -> Path | None:
 def review_cases(cases, report, eval_dir, *, backend=None, host_review=None) -> dict[str, dict[str, str]]:
     """Without an explicit backend or host receipt, only reuse a verified local result."""
     try:
-        folder = Path(eval_dir)
+        folder = local.artifact(eval_dir)
         evidence, digest = _prepare(cases, report, folder)
         if backend is not None and host_review is not None:
             return {}
         mode = report["routing"]["execution_mode"]
-        if (folder / _ATTEMPT).exists():
+        if local.artifact(folder / _ATTEMPT).exists():
             claim = _read_private_record(folder / _ATTEMPT, "review")
             if claim["digest"] != digest or claim["mode"] != mode:
                 return {}
             binding = claim["binding"]
-            if (folder / _RESULT).exists():
+            if local.artifact(folder / _RESULT).exists():
                 return _validate(_read_private_record(folder / _RESULT, "review"), evidence, binding)
             if mode != "host_subagent" or host_review is None:
                 return {}
             if isinstance(host_review, dict):
                 reply = host_review
             else:
-                path = Path(host_review)
-                if path.parent.resolve() != folder.resolve():
+                path = local.checked(host_review)
+                if path.parent != folder:
                     return {}
                 reply, _ = _read_local(path, 8192)
         elif backend in ("codex_cli", "claude_cli") and mode == "local_cli":

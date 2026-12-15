@@ -180,6 +180,6 @@ class NativeJournals(unittest.TestCase):
             write(h/".qwen/projects/p/chats/q.jsonl",[parent]);write(ext/"odd-name.jsonl",[shared,tail])
             write(ext/"other-log.jsonl",[start("gh"), c(1,"user.message",dict(content="From Copilot"))])
             records,_=collect(h,[ext],Path(td)/"out")
-            canon,_=clean(records,home=h,since=datetime.fromisoformat("2026-01-01T00:00:00Z"))
+            canon,_=clean(records,home=h,since=datetime.fromisoformat("2026-01-01T00:00:00+00:00"))
             actual={s["session_id"]:[t["user_text"] for t in s["turns"]] for s in canon}
             self.assertEqual(actual,{"q":["first"],"qfork":["next"],"gh":["From Copilot"]})

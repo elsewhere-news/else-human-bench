@@ -5,6 +5,7 @@ Layouts: Chromium content/browser/indexed_db/docs/leveldb_coding_scheme.md and
 LevelDB doc/{log_format,table_format}. Only the plain V8 data types used by chat
 events are decoded. Unsupported objects are counted, never executed or guessed.
 """
+from . import _source_io as source_io
 import struct
 from collections import Counter
 from pathlib import Path
@@ -91,7 +92,7 @@ def unsnappy(data):
 
 def _records(path):
     # Bound reads to bytes present at open time. Ignore incomplete trailing appends.
-    with path.open("rb") as f:
+    with source_io.open_file(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
         f.seek(0)
@@ -123,7 +124,7 @@ def _records(path):
 
 
 def _live_files(folder):
-    name = (folder/"CURRENT").read_text().strip()
+    name = source_io.read_text(folder/"CURRENT").strip()
     if not name.startswith("MANIFEST-") or not name[9:].isdecimal():
         raise ValueError("invalid manifest pointer")
     tables = set()
@@ -157,9 +158,19 @@ def _live_files(folder):
                 raise Unsupported("unknown manifest format")
     for number in sorted(tables):
         file = folder/f"{number:06}.ldb"
-        yield file if file.is_file() else file.with_suffix(".sst")
-    yield from sorted(p for p in folder.glob("*.log") if p.stem.isdecimal()
-                      and (int(p.stem) >= log or int(p.stem) == previous))
+        try:
+            source_io.file_stat(file)
+        except FileNotFoundError:
+            file = file.with_suffix(".sst")
+        yield file
+    # An unsafe live log might contain a deletion. Do not silently use an older view.
+    logs = []
+    for name in source_io.names(folder, strict=True):
+        p = folder / name
+        if p.suffix == ".log" and p.stem.isdecimal() and (int(p.stem) >= log or int(p.stem) == previous):
+            source_io.file_stat(p)
+            logs.append(p)
+    yield from sorted(logs)
 
 
 def _block(raw, start, size):
@@ -190,7 +201,7 @@ def _block(raw, start, size):
 
 
 def _table(path):
-    data = path.read_bytes()
+    data = source_io.read_bytes(path)
     if len(data) < 48 or data[-8:] != bytes.fromhex("57fb808b247547db"):
         raise Unsupported("unknown table format")
     pos = len(data)-48
@@ -304,9 +315,9 @@ def _unwrap(folder, db, data, external):
         if mime != "application/vnd.blink-idb-value-wrapper":
             raise Unsupported("non-value blob")
         file = folder.with_suffix(".blob")/f"{db:x}"/f"{(blob>>8)&255:02x}"/f"{blob:x}"
-        if size > 128*1024*1024 or file.stat().st_size != size:
+        if size > 128*1024*1024 or source_io.file_stat(file).st_size != size:
             raise ValueError("blob size mismatch")
-        data = file.read_bytes()
+        data = source_io.read_bytes(file)
     if data.startswith(b"\xff\x11\x02"):
         data = unsnappy(data[3:])
     if not data.startswith(b"\xff"):
@@ -354,7 +365,7 @@ def read_stores(folder, wanted, audit, *, key_filter=None):
         try:
             _, pos = varint(value)
             obj = _unwrap(folder,db,value[pos:],cells.get((db,st,3,key)))
-        except (ValueError, IndexError, TypeError, struct.error, RecursionError, OSError) as e:
+        except (ValueError, IndexError, TypeError, struct.error, RecursionError) as e:
             skipped[type(e).__name__] += 1
             continue
         yield name, obj

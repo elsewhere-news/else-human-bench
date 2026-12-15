@@ -80,7 +80,7 @@ class ClaudeChat(unittest.TestCase):
     def test_cached_paginated_chatgpt_with_index_only_and_room_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             home=Path(tmp)
-            d=home/"Library/Caches/MacApp/Default/Cache/Cache_Data"
+            d=home/"Library/Caches/Google/Chrome/Default/Cache/Cache_Data"
             base="https://chatgpt.com/backend-api/"
             user=dict(id="u",author={"role":"user"},create_time=1770000000,
                       metadata={"turn_exchange_id":"exchange"},content={"parts":["human text"],"content_type":"text"})
@@ -98,7 +98,7 @@ class ClaudeChat(unittest.TestCase):
     def test_room_agent_trigger_requires_personal_attribution_to_join_metrics(self):
         with tempfile.TemporaryDirectory() as tmp:
             h=Path(tmp)
-            p=h/"Library/Caches/Sample/Default/Cache/Cache_Data/room_0"
+            p=h/"Library/Caches/Microsoft Edge/Default/Cache/Cache_Data/room_0"
             def message(id, trigger, author):
                 return dict(role="user",id=id,account_user_id=author,created_at="2026-06-01T00:00:00Z",
                             content={"text":id},message_metadata={"turn_trigger":trigger})

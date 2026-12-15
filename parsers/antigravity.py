@@ -1,4 +1,5 @@
 """Local agent step transcripts from the app, CLI and IDE. No cloud access."""
+from . import _source_io as source_io
 from pathlib import Path
 import re
 
@@ -69,7 +70,7 @@ def read_discovered(path, audit):
     # Both forms describe the same trajectory. Fill only attested matching rows.
     compact = path.with_name("transcript.jsonl")
     full = path.with_name("transcript_full.jsonl")
-    files = [p for p in (compact, full) if p.is_file()]
+    files = [p for p in (compact, full) if source_io.is_file(p)]
     audit.setdefault("claimed_paths", []).extend(str(p) for p in files)
     events = {}
     for p in files:
@@ -152,10 +153,10 @@ def parse(home, audit):
     sources = {}
     for name, client in ROOTS.items():
         root = Path(home)/".gemini"/name
-        files = sorted(p for p in (root/"brain").glob("*/.system_generated/logs/transcript*.jsonl") if p.name in NAMES)
-        sources[client] = {"root_present":root.is_dir(), "transcript_files":len(files)}
+        files = sorted(p for p in source_io.glob(root/"brain", "*/.system_generated/logs/transcript*.jsonl") if p.name in NAMES)
+        sources[client] = {"root_present":source_io.is_dir(root), "transcript_files":len(files)}
         for directory in sorted({p.parent for p in files}):
             full = directory/"transcript_full.jsonl"
-            yield from read_discovered(full if full.is_file() else directory/"transcript.jsonl", audit)
+            yield from read_discovered(full if source_io.is_file(full) else directory/"transcript.jsonl", audit)
     audit["entrances"] = sources
     audit["available"] = any(s["root_present"] for s in sources.values())

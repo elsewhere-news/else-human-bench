@@ -1,12 +1,13 @@
 """Decode agent rollouts and the read-only desktop projection of compacted history."""
 from __future__ import annotations
 
+from pipeline.local_paths import find_program
+from . import _source_io as source_io
 import io
 import json
 import os
 import re
 import shlex
-import shutil
 import sqlite3
 import subprocess
 from bisect import bisect_left
@@ -97,20 +98,20 @@ def _record_read_error(errors, stage, path, error):
 @contextmanager
 def _stream(path):
     if path.suffix != '.zst':
-        with path.open('rb') as stream:
+        with source_io.open_file(path, 'rb') as stream:
             yield stream
     elif zstd is not None:
         try:
-            with zstd.open(path, 'rb') as stream:
+            with source_io.open_file(path, "rb") as source, zstd.open(source, 'rb') as stream:
                 yield stream
         except zstd.ZstdError as exc:
             raise _DecoderFailure('invalid_compressed_data') from exc
     else:
-        binary = shutil.which('zstd')
+        binary = find_program('zstd')
         if not binary:
             raise _DecoderFailure('decoder_unavailable')
         # Open the input ourselves so source permission errors remain identifiable.
-        with path.open('rb') as source, subprocess.Popen([binary, '-dqc'], stdin=source,
+        with source_io.open_file(path, 'rb') as source, subprocess.Popen([binary, '-dqc', '--memory=256MB'], stdin=source,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as proc:
             try:
                 with io.BufferedReader(_DecoderOutput(proc)) as data:
@@ -124,7 +125,7 @@ def _stream(path):
 
 def _meta(path):
     with _stream(path) as stream:
-        for _, line in zip(range(3), stream):
+        for _, line in zip(range(3), source_io.bounded_lines(stream, path)):
             record = json.loads(line)
             if record.get('type') == 'session_meta':
                 payload = record['payload']
@@ -912,7 +913,7 @@ def _read_rollout(path, convo, problems):
         # never interpreted as a complete event.
         limit = os.fstat(f.fileno()).st_size if path.suffix != '.zst' else None
         consumed = 0
-        for index, line in enumerate(f, 1):
+        for index, line in enumerate(source_io.bounded_lines(f, path), 1):
             consumed += len(line)
             if limit is not None and consumed > limit:
                 problems['rollout_grew_during_read'] += 1
@@ -941,16 +942,19 @@ def _read_rollout(path, convo, problems):
 
 
 def _db(stack, path, table, needed, problems):
-    if not path.exists():
+    if not source_io.is_file(path):
         return None, set()
     try:
-        conn = stack.enter_context(closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro&immutable=1', uri=True)))
+        uri = source_io.database(path, immutable=True).as_uri() + '?mode=ro&immutable=1'
+        conn = stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA trusted_schema=OFF")
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute(f'pragma table_info({table})')}
         if needed <= cols:
             return conn, cols
         problems['unsupported_' + table + '_schema'] += 1
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         problems['unreadable_' + table] += 1
     return None, set()
 
@@ -1091,9 +1095,9 @@ def parse_root(root: Path, audit: dict):
     read_errors = {}
     ownership = {}
     registry = root/'external_agent_session_imports.json'
-    if registry.is_file():
+    if source_io.is_file(registry):
         try:
-            for r in json.loads(registry.read_text())['records']:
+            for r in json.loads(source_io.read_text(registry))['records']:
                 ownership[r['imported_thread_id']] = (Path(r['source_path']).stem, r.get('imported_at'), r.get('content_sha256'))
         except (ValueError, OSError, KeyError, TypeError):
             problems['unreadable_import_index'] += 1
@@ -1108,7 +1112,7 @@ def parse_root(root: Path, audit: dict):
         traces = defaultdict(list)
         shard_aliases = set()
         for sub in ('sessions', 'archived_sessions'):
-            for p in sorted((root/sub).rglob('*.jsonl*')):
+            for p in sorted(source_io.glob(root/sub, "**/*.jsonl*")):
                 if not (p.name.endswith('.jsonl') or p.name.endswith('.jsonl.zst')):
                     continue
                 m = re.search(r'([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12})\.jsonl(?:\.zst)?$',p.name)

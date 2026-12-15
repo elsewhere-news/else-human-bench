@@ -1,4 +1,5 @@
 """Queue-based agent wire 1.4/1.5. Only the main agent's origin-tagged, delivered inputs create turns."""
+from . import _source_io as source_io
 from collections import deque
 import json
 from pathlib import Path
@@ -60,9 +61,9 @@ def _skill_loaded(turn, origin):
 
 def _state(folder, audit):
     path = folder / "state.json"
-    if path.is_file():
+    if source_io.is_file(path):
         try:
-            obj = json.loads(path.read_bytes())
+            obj = json.loads(source_io.read_bytes(path))
             if isinstance(obj, dict):
                 return obj
         except (ValueError, OSError, UnicodeDecodeError) as e:
@@ -366,26 +367,26 @@ def parse(home: Path, audit: dict):
     root = home / ".kimi-code" / "sessions"
     server = home / ".kimi-code" / "server" / "events"
     history = home / ".kimi-code" / "user-history"
-    audit["available"] = root.is_dir() or server.is_dir() or history.is_dir()
+    audit["available"] = source_io.is_dir(root) or source_io.is_dir(server) or source_io.is_dir(history)
     main = {}
     # All workspaces, including archived sessions. Never follow agents/agent-*.
-    for folder in sorted(p for p in root.glob("*/*") if p.is_dir()):
+    for folder in sorted(p for p in source_io.glob(root, "*/*") if source_io.is_dir(p)):
         count(audit, "session_directories")
         main_path = folder / "agents" / "main" / "wire.jsonl"
-        wire_files = list((folder / "agents").glob("*/wire.jsonl"))
+        wire_files = list(source_io.glob(folder / "agents", "*/wire.jsonl"))
         audit.setdefault("claimed_paths", []).extend(str(p) for p in sorted(wire_files))
         state = folder / "state.json"
-        if state.is_file():
+        if source_io.is_file(state):
             audit["claimed_paths"].append(str(state))
         count(audit, "subagent_wires", sum(p != main_path for p in wire_files))
-        if not main_path.is_file():
+        if not source_io.is_file(main_path):
             count(audit, "missing_main_wires")
             continue
         count(audit, "main_wires")
         session = _parse_wire(folder, main_path, audit)
         if session:
             main[session["session_id"]] = session
-    for path in sorted(server.glob("*.jsonl")):
+    for path in sorted(source_io.glob(server, "*.jsonl")):
         audit.setdefault("claimed_paths", []).append(str(path))
         count(audit, "server_event_files")
         candidate = next(read_discovered(path, audit), None)
@@ -400,7 +401,7 @@ def parse(home: Path, audit: dict):
         else:
             count(audit, "server_streams_without_human_input")
     human_text = {"".join(t["user_text"].split()) for s in main.values() for t in s["turns"]}
-    for path in sorted(history.glob("*.jsonl")):
+    for path in sorted(source_io.glob(history, "*.jsonl")):
         audit.setdefault("claimed_paths", []).append(str(path))
         for record in rows(path, audit):
             body = record.get("content")

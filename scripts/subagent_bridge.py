@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
 from semantic.canary import DEFAULT_CANARY_CACHE_PATH
@@ -101,7 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sc3.add_argument("--no-install-id", action="store_true", help="Omit the anonymous installation deduplication hash")
 
     args = parser.parse_args(argv)
+    local.check_arguments(args)
 
+    if args.cmd in {"preflight", "export-l2", "import-l2-export-l3"} or getattr(args, "export_review", False):
+        from pipeline.snapshot_policy import require_current
+        require_current(args.snapshot)
     if args.cmd == "preflight":
         res = preflight_snapshot(args.snapshot, output_dir=args.output)
         print(json.dumps(redact_data(res), ensure_ascii=False, indent=2))
@@ -202,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                     *(["--export-review"] if args.export_review else []),
                 ],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=False,
             )
             if proc.returncode == 0:

@@ -493,7 +493,7 @@ class ResearchUploadTests(unittest.TestCase):
             if os.name == "posix":
                 self.file.write_bytes(self.body)
                 copied.symlink_to(self.file)
-                with self.assertRaisesRegex(ValueError, "original evaluation directory"):
+                with self.assertRaisesRegex(ValueError, "without links"):
                     submit_anonymous.main(["--file", str(copied), "--preview"])
 
     def test_consent_without_receiver_is_local_and_cannot_authorize_future_endpoint(self):

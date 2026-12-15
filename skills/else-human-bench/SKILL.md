@@ -5,7 +5,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 
 # else human bench · 个人 AI 协作能力评测（计分 v4.1）
 
-当前 agent 用 Python 3.10+ 从含有 `else-human-bench` 和 `scripts/subagent_bridge.py` 的仓库根目录执行以下命令。设定本地快照目录 `SNAP_DIR`、评估目录 `EVAL_DIR` 和解释器 `PY`。如果仓库工作树位于 agent 的数据目录内，仍从仓库根目录运行命令。脱敏快照、工作分片和报告一律保存到 agent 数据目录之外的本地路径。
+当前 agent 用 Python 3.10+ 从含有 `else-human-bench` 和 `scripts/subagent_bridge.py` 的仓库根目录执行以下命令。设定解释器 `PY`。使用已在本机、未参与同步的仓库副本。评测目录由程序在用户选定后创建。不要在桌面、文稿、下载、共享目录、云盘或 agent 日志目录里保存结果。
 
 ## 开始评测前选择回传方式
 
@@ -13,7 +13,9 @@ description: Evaluate human–AI collaboration using local agent histories and t
 
 > 这是一份面向个人的 AI 协作能力评测。
 >
-> else human bench 会在你的电脑上只读扫描本机保存的历史会话。评测默认选取最多 **260 场可读对话**。选满 260 场时，最多评 435 个决策点。对话较少时，判分上限随之提高，最高 555 点。
+> else human bench 默认只读扫描本地应用的会话目录，跳过能识别的云盘、网络挂载和仅在线文件。不会普查桌面、文稿、下载目录或浏览器缓存。若有自定义同步目录，可以在回复中指定要排除的位置。
+>
+> 评测默认选取最多 **260 场可读对话**。选满 260 场时，最多评 435 个决策点。对话较少时，判分上限随之提高，最高 555 点。
 >
 > **无论你是否向「elsewhere」回传统计，评测都需要你已登录的模型服务切分对话和打分。** 评测用到的对话片段、必要的前情和工具执行信息会发给对应的模型服务商，使用你现有的订阅额度。程序会在发送前遮住能识别的常见密钥和密码。服务商收到的片段仍可能包含对话和工作内容。
 >
@@ -22,7 +24,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 > 下面的选择只决定是否向「elsewhere」分享匿名统计。
 >
 > 1. **回传匿名统计，领取官方海报。**「elsewhere」收到分数、题数等匿名汇总，用于群体研究和生成海报。保留本地回执即可撤回。领海报时可以选填昵称。
-> 2. **不向「elsewhere」回传统计。** 个人报告只保存在你的电脑上。
+> 2. **不向「elsewhere」回传统计。** 程序将个人报告保存在本机。
 >
 > 回复 **1** 或 **2** 即可开始。
 
@@ -36,7 +38,18 @@ description: Evaluate human–AI collaboration using local agent histories and t
 
 凭据遮蔽规则涵盖可识别的常见厂商密钥、认证头、私钥和明确的密码字段。未知形态或缺少上下文的自由文本口令可能漏检。已有旧快照仍可能含原值。本地只读检查可用 `scripts/audit_snapshot_credentials.py`，对外仅展示分类计数，勿粘贴匹配内容或上下文。
 
-用户选定后立即在这次评测的新目录中执行对应命令。接收地址可来自配置，也可在分享授权命令上通过 `--endpoint` 指定。程序保存已选项及接收地址，同时报告接收地址是否已配置。由 agent 选择模型、执行分片、校验结果并补跑。
+**文件读取边界。** 不要修改云盘、系统下载或同步设置。不要自行遍历主目录、外接盘、共享目录，也不要用其他工具去探测、下载或复制被跳过的文件。只有用户明确指定要补充的本机个人导出且确认内容属于本人时，才加 `--personal-export 文件`。只评这些文件时同时加 `--sources-only`。需要排除目录时加 `--exclude 路径`，每个位置单独传参。只有用户明确要求检查本机浏览器缓存时才加 `--include-browser-data`。不要用 `--source` 整目录代替确认，不能凭 `--offline`、时间边界或抽样上限限制读取范围。
+
+用户选定后，先运行以下命令创建本次目录。这个命令不读取历史。Windows 使用等价的 PowerShell 变量赋值和 Join-Path。失败或没有返回有效路径时停止，不能回退到当前工作目录。若用户已说明自定义同步或公司备份覆盖了默认路径，改用用户确认不参与同步的本机专用空目录。无法确认时先暂停。
+
+```sh
+RUN_DIR="$("$PY" -B else-human-bench --new-run-dir)" || exit 1
+test -n "$RUN_DIR" || exit 1
+SNAP_DIR="$RUN_DIR/snapshot"
+EVAL_DIR="$RUN_DIR/eval"
+```
+
+在新目录中按用户的选择执行下面两条授权命令中的一条。接收地址可来自配置，也可在分享授权命令上通过 `--endpoint` 指定。程序保存已选项及接收地址，同时报告接收地址是否已配置。由 agent 选择模型、执行分片、校验结果并补跑。
 
 ```sh
 # 选项 1
@@ -52,7 +65,7 @@ description: Evaluate human–AI collaboration using local agent histories and t
 "$PY" -B scripts/subagent_bridge.py preflight --snapshot "$SNAP_DIR" --output "$EVAL_DIR"
 ```
 
-L1 和 M1–M5 对整个观测窗口全量处理。就绪状态为 `empty_or_web_only` 时，按 `stop_friendly_notice` 展示覆盖说明并结束。样本少或采集残缺时保留相应状态。
+L1 和 M1–M5 在允许读取的范围内对整个观测窗口全量处理。先查看 `source_coverage.md` 的读取范围，交付时简述跳过的来源和覆盖局限。旧快照可以在本机核对或重建基础报告。新的模型处理须使用本版采集的快照，不要手改清单或复用旧分片。就绪状态为 `empty_or_web_only` 时，按 `stop_friendly_notice` 展示覆盖说明并结束。样本少或采集残缺时保留相应状态。
 
 抽样口径 7 由程序统一执行，CLI 和 GUI 采用同一套规则。
 

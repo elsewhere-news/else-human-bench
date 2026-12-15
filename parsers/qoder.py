@@ -1,4 +1,5 @@
 """IDE agent transcript with session_meta, user, assistant and progress events."""
+from . import _source_io as source_io
 import json
 from pathlib import Path
 
@@ -119,7 +120,7 @@ def read_discovered(path, audit):
 
 def parse(home: Path, audit: dict):
     base = home / ".qoder"
-    audit.update(available=base.is_dir(), claimed_paths=[], protected_roots=[str(base)] if base.is_dir() else [])
-    for path in sorted((base / "projects").glob("*/transcript/*.jsonl")):
+    audit.update(available=source_io.is_dir(base), claimed_paths=[], protected_roots=[str(base)] if source_io.is_dir(base) else [])
+    for path in sorted(source_io.glob(base / "projects", "*/transcript/*.jsonl")):
         audit["claimed_paths"].append(str(path))
         yield from read_discovered(path, audit)

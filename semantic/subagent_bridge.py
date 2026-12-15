@@ -5,6 +5,7 @@ from collections import Counter, deque
 from functools import wraps
 import hashlib
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from pipeline import local_paths as local
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_data, redact_text
 
@@ -91,7 +93,8 @@ def _json_text(data: Any) -> str:
 
 
 def _atomic_replace_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = local.artifact(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
@@ -110,11 +113,11 @@ def _atomic_write_jsonl(path: Path, records: list[dict]) -> None:
 
 
 def _locked_eval_dir(output_dir):
-    odir = Path(output_dir)
-    if redact_text(str(odir.resolve())) != str(odir.resolve()):
+    odir = local.artifact(output_dir)
+    if redact_text(str(odir)) != str(odir):
         raise ValueError("Choose a GUI output path without credential-like text.")
-    odir.mkdir(parents=True, exist_ok=True)
-    return (odir / ".bridge.lock").open("ab")
+    odir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return local.artifact(odir / ".bridge.lock").open("ab")
 
 
 def _serialized_stage(func):
@@ -164,7 +167,7 @@ def preflight_snapshot(
 ) -> dict[str, Any]:
     """Inspect an L1 snapshot for low-log / web-only readiness and available execution tracks."""
     sdir = Path(snapshot_dir)
-    canon_path = sdir / "canonical_sessions.jsonl"
+    canon_path = local.checked(sdir / "canonical_sessions.jsonl")
     if not canon_path.is_file():
         return {
             "readiness_status": "empty_or_web_only",
@@ -297,7 +300,7 @@ def export_canary_pack(
     canary_cache_path: Path | str | None = DEFAULT_CANARY_CACHE_PATH,
 ) -> dict[str, Any]:
     """Issue the entire synthetic suite in two independently bound stage packets."""
-    cdir = Path(output_dir) / "canary"
+    cdir = local.artifact(Path(output_dir) / "canary")
     suite, sha = load_canary_suite(suite_path)
     suite_id = suite["canary_suite_id"]
     items = {"l2": [], "l3": []}
@@ -341,7 +344,7 @@ def export_canary_pack(
         result[stage + "_binding"] = binding
         result[stage + "_case_count"] = cases_requested[stage]
     _atomic_write_json(cdir / "manifest.json", result)
-    (cdir / "canary_result.json").unlink(missing_ok=True)
+    local.artifact(cdir / "canary_result.json").unlink(missing_ok=True)
     return result
 
 
@@ -353,7 +356,7 @@ def score_canary_pack(
     suite_path: Path | str | None = None,
     canary_cache_path: Path | str | None = DEFAULT_CANARY_CACHE_PATH,
 ) -> dict[str, Any]:
-    cdir = Path(output_dir) / "canary"
+    cdir = local.artifact(Path(output_dir) / "canary")
     suite, sha = load_canary_suite(suite_path)
     manifest = _read_json(cdir / "manifest.json")
     if manifest.get("judge_model") != judge_model or manifest.get("canary_sha256") != sha:
@@ -373,7 +376,7 @@ def score_canary_pack(
         if not _binding_matches(bind, stage, judge_model, sha, manifest["run_id"]):
             raise ValueError("Synthetic probe manifest identity has changed; export a new calibration.")
         summary["prompt_sha256"][stage] = bind["prompt_sha256"]
-        items, outputs, _ = _read_shards({"binding": bind, "shards": manifest[stage + "_shards"]})
+        items, outputs, _ = _read_shards({"binding": bind, "shards": manifest[stage + "_shards"]}, cdir)
         if items.keys() != outputs.keys():
             raise ValueError(f"Missing or mismatched {stage} calibration receipts; complete the active calibration.")
         legacy_l3 = stage == "l3" and bind.get("worker_protocol") != _L3_WORKER_PROTOCOL
@@ -427,7 +430,8 @@ def _load_selected_views(
     selected = plan.selected_sessions
     sampling_meta = {**plan.metadata, "total_snapshot_sessions": len(sessions),
                      "full_snapshot_gap_stats": compute_snapshot_gap_stats(sessions), "selected_sessions": len(selected),
-                     "filtered_run": clients is not None or session_ids is not None or limit is not None}
+                     "filtered_run": (clients is not None or session_ids is not None or limit is not None
+                                      or raw_telemetry.get("limited_sources") is True)}
     if limit is not None:
         sampling_meta["limit_applied"] = limit
 
@@ -552,11 +556,11 @@ def _l3_shard_prompt(items: list[dict]) -> str:
 
 def _shard_payload(directory: Path, name: str, items: list[dict], stage_binding: dict) -> dict:
     return {"shard_id": name, "binding": {**stage_binding, "shard_id": name, "input_sha256": _digest(items)},
-            "output_path": str((directory / f"{name}_out.json").resolve()), "items": items}
+            "output_path": str(local.artifact(directory / f"{name}_out.json")), "items": items}
 
 
 def _write_shard(directory: Path, name: str, items: list[dict], stage_binding: dict, soft_max_bytes: int) -> dict:
-    inp = (directory / f"{name}.json").resolve()
+    inp = local.artifact(directory / f"{name}.json")
     # Digest what is actually sent, including cleaned retry feedback, before first writing any bytes.
     packet = _shard_payload(directory, name, redact_data(items), stage_binding)
     _atomic_write_json(inp, packet)
@@ -614,14 +618,28 @@ def _write_shards(odir: Path, items: list[dict], binding: dict, soft_max_bytes: 
 
 
 def _read_json(path: Path | str):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    with local.open_read(path, "rb") as stream:
+        return json.load(stream)
 
 
-def _read_shards(manifest: dict) -> tuple[dict, dict, dict]:
+def _read_shards(manifest: dict, root=None) -> tuple[dict, dict, dict]:
     """Only accept packets listed in the active manifest, including its explicitly issued retries."""
     items, results, issues = {}, {}, {}
     for shard in manifest["shards"] + manifest.get("retry_shards", []):
-        packet = _read_json(shard["input_path"])
+        inp = Path(shard["input_path"])
+        out = Path(shard["output_path"])
+        identity = manifest["binding"]
+        if root is not None:
+            stage = identity["stage"]
+            if (stage not in {"l2", "l3", "action_review"} or not re.fullmatch("[a-f0-9]{32}", identity["run_id"])
+                    or not re.fullmatch(r"(?:shard|retry)_[0-9]+", shard["shard_id"])
+                    or inp != local.absolute(root) / (stage + "_shards") / identity["run_id"] / (shard["shard_id"] + ".json")):
+                raise ValueError("GUI packet is outside the active run.")
+        if out != inp.with_name(shard["shard_id"] + "_out.json"):
+            raise ValueError("GUI receipt is outside the active run.")
+        local.artifact(inp)
+        local.artifact(out)
+        packet = _read_json(inp)
         if packet != redact_data(packet):
             raise ValueError("This shard predates credential redaction; re-export the affected stage.")
         expected = {**manifest["binding"], "shard_id": shard["shard_id"], "input_sha256": _digest(packet["items"])}
@@ -632,15 +650,13 @@ def _read_shards(manifest: dict) -> tuple[dict, dict, dict]:
             raise ValueError("Exported item IDs do not match the manifest.")
         for it in packet["items"]:
             items.setdefault(it["item_id"], it)
-        inp = Path(shard["input_path"])
-        out = Path(shard["output_path"])
         if (inp.name != shard["shard_id"] + ".json" or inp.parent.name != expected["run_id"]
                 or out != inp.with_name(shard["shard_id"] + "_out.json")
-                or packet.get("output_path") != str(out) or inp.resolve() != inp or out.resolve() != out):
+                or packet.get("output_path") != str(out) or local.absolute(inp) != inp or local.absolute(out) != out):
             raise ValueError("GUI receipt path does not match the actively bound shard.")
         if expected.get("worker_protocol") in (_L3_WORKER_PROTOCOL, _REVIEW_PROTOCOL):
             prompt_path = inp.with_name(f"{shard['shard_id']}_prompt.md")
-            if (shard.get("worker_prompt_path") != str(prompt_path) or prompt_path.resolve() != prompt_path
+            if (shard.get("worker_prompt_path") != str(prompt_path) or local.artifact(prompt_path) != prompt_path
                     or not prompt_path.is_file() or prompt_path.read_text(encoding="utf-8") != (
                         _review_guide(packet["items"]) if expected["worker_protocol"] == _REVIEW_PROTOCOL
                         else _l3_shard_prompt(packet["items"]))):
@@ -716,7 +732,7 @@ def _read_l3_checkpoint(cache, manifest_sha, judge_model, prompt_sha, unit_id, m
 
 
 def _reusable_l3_export(path, cache, stage_binding, stage_inputs):
-    if not path.is_file():
+    if not local.artifact(path).is_file():
         return None
     try:
         prior = _read_json(path)
@@ -732,7 +748,7 @@ def _reusable_l3_export(path, cache, stage_binding, stage_inputs):
                                                            binding["judge_model"], binding["prompt_sha256"],
                                                            unit_id, meta) is None:
                 return None
-        _read_shards(prior)
+        _read_shards(prior, path.parent)
     except (OSError, KeyError, TypeError, ValueError):
         return None
     return prior
@@ -765,8 +781,8 @@ def export_l2_shards(
         raise ValueError("--max-episodes and --max-decisions are mutually exclusive")
     if any(limit is not None and limit < 1 for limit in (max_episodes, max_decisions)):
         raise ValueError("L3 sampling limits must be positive")
-    odir = Path(output_dir)
-    odir.mkdir(parents=True, exist_ok=True)
+    odir = local.artifact(output_dir)
+    odir.mkdir(mode=0o700, parents=True, exist_ok=True)
     views, _raw_tel, manifest_sha, session_weights, sampling_meta = _load_selected_views(
         snapshot_dir,
         session_ids=session_ids,
@@ -836,7 +852,7 @@ def export_l2_shards(
         "max_decisions": (decision_limit(len(views)) if max_decisions is None else max_decisions)
                          if not force_full and max_episodes is None else None,
         "sample_salt": str(sample_seed),
-        "snapshot_dir": str(Path(snapshot_dir).resolve()),
+        "snapshot_dir": str(local.checked(snapshot_dir)),
         "snapshot_manifest_sha256": manifest_sha,
         "judge_model": judge_model,
         "prompt_sha256": p_sha,
@@ -862,7 +878,7 @@ def _gui_review_actions(pairs, odir, source, cache, *, max_items, soft_bytes, al
     run_id = source["binding"]["run_id"]
     review_binding = _binding("action_review", model, sha, run_id)
     review_binding["inventory_sha256"] = _digest(list(by_id))
-    manifest_path = odir / "action_review_manifest.json"
+    manifest_path = local.artifact(odir / "action_review_manifest.json")
     current = _read_json(manifest_path) if manifest_path.exists() else None
     active = False
     if current is not None and current.get("binding", {}).get("parent_run_id") == run_id:
@@ -893,7 +909,7 @@ def _gui_review_actions(pairs, odir, source, cache, *, max_items, soft_bytes, al
         return {"status": "needs_action_review", "shards": current["shards"], "cached_batches": warm}
     errors = []
     if pending:
-        items, results, issues = _read_shards(current)
+        items, results, issues = _read_shards(current, odir)
         if set(items) != set(current["pending"]) or not set(items) <= by_id.keys():
             raise ValueError("Action review inventory changed. Re-export L2.")
         for row in pending:
@@ -931,8 +947,8 @@ def import_l2_and_export_l3(
     allow_partial: bool = False,
 ) -> dict[str, Any]:
     """Validate L2 subagent outputs, checkpoint valid sessions to SQLite, export retries or L3 shards."""
-    odir = Path(output_dir)
-    manifest = json.loads((odir / "l2_manifest.json").read_text(encoding="utf-8"))
+    odir = local.artifact(output_dir)
+    manifest = _read_json(odir / "l2_manifest.json")
     if soft_max_bytes is None:
         soft_max_bytes = manifest["soft_max_bytes"]
     if max_items_per_shard is None:
@@ -948,7 +964,7 @@ def import_l2_and_export_l3(
     l3_model = l3_judge_model or judge_model
     l3_binding = _binding("l3", l3_model, current_sha, uuid.uuid4().hex)
     l3_sha = l3_binding["prompt_sha256"]
-    orig_items, raw_out, receipt_issues = _read_shards(manifest)
+    orig_items, raw_out, receipt_issues = _read_shards(manifest, odir)
 
     selected_keys = {tuple(m["session_key"]) for m in manifest["session_meta"].values()}
     evidence = SnapshotEvidence(snapshot_dir)
@@ -1167,10 +1183,10 @@ def import_l3_and_score(
     install_id_enabled: bool = True,
 ) -> dict[str, Any]:
     """Validate L3 outputs, checkpoint to SQLite, aggregate scores, render report & privacy-audited submission."""
-    odir = Path(output_dir)
-    with (odir / "l2_episodes.jsonl").open(encoding="utf-8") as fh:
+    odir = local.artifact(output_dir)
+    with local.open_read(odir / "l2_episodes.jsonl", encoding="utf-8") as fh:
         l2_records = [json.loads(l) for l in fh if l.strip()]
-    l3_manifest = json.loads((odir / "l3_manifest.json").read_text(encoding="utf-8"))
+    l3_manifest = _read_json(odir / "l3_manifest.json")
     manifest_sha = l3_manifest["snapshot_manifest_sha256"]
     l2_model = l3_manifest["l2_judge_model"]
     l3_model = judge_model or l3_manifest["l3_judge_model"]
@@ -1184,7 +1200,7 @@ def import_l3_and_score(
                 or l3_manifest["l2_sampling_sha256"] != _l2_sampling_sha(active_l2)))):
         raise ValueError("L3 manifest does not match the active L2 run, inputs, model or prompt; re-export L3.")
     l3_sha = binding["prompt_sha256"]
-    orig_items, raw_out, receipt_issues = _read_shards(l3_manifest)
+    orig_items, raw_out, receipt_issues = _read_shards(l3_manifest, odir)
     ep_meta = l3_manifest["ep_meta"]
     cache = SemanticCache(l3_manifest["cache_path"])
     errors: list[dict[str, Any]] = []
@@ -1282,7 +1298,7 @@ def import_l3_and_score(
         "calibration_status": "skipped",
     }
     canary_manifest_path = odir / "canary" / "manifest.json"
-    if canary_path.is_file() and canary_manifest_path.is_file():
+    if local.artifact(canary_path).is_file() and local.artifact(canary_manifest_path).is_file():
         cdata = json.loads(canary_path.read_text(encoding="utf-8"))
         expected_prompt = {"l2": _gui_prompt_sha("l2"), "l3": l3_sha}
         canary_manifest = _read_json(canary_manifest_path)

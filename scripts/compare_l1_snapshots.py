@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
 
@@ -19,7 +20,8 @@ def digest(text):
 
 
 def load_json(path):
-    return json.loads(path.read_text())
+    with local.open_read(path, "rb") as stream:
+        return json.load(stream)
 
 
 def native_tokens(session):
@@ -75,7 +77,7 @@ class Snapshot:
         self.window = raw["window"]
         self.pricing_hash = manifest["files"]["pricing_catalog.json"]["sha256"]
         h = hashlib.sha256()
-        with (path / "canonical_sessions.jsonl").open("rb") as stream:
+        with local.open_read(path / "canonical_sessions.jsonl", "rb") as stream:
             for line in stream:
                 h.update(line)
                 record = json.loads(line)
@@ -261,6 +263,7 @@ def markdown(report):
 
 
 def save(path, data):
+    path = local.artifact(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:
         temp = Path(f.name)
         try:
@@ -279,8 +282,9 @@ def main():
     parser.add_argument("--source-reviews", type=Path,
                         help="Optional JSON list of investigator-checked native-source findings and their event locators")
     args = parser.parse_args()
-    target = args.output.resolve()
-    if any(target.is_relative_to(p.resolve()) for p in (args.before,args.after)):
+    local.check_arguments(args)
+    target = args.output
+    if any(target.is_relative_to(p) for p in (args.before,args.after)):
         parser.error("Comparison output must be outside both input snapshots")
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
     report = compare(Snapshot(args.before),Snapshot(args.after))

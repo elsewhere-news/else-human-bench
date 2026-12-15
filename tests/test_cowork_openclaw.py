@@ -81,7 +81,7 @@ class AgentSources(unittest.TestCase):
             self.assertEqual(session["turns"][1]["usage"]["total_tokens"],10)
             self.assertEqual((session["workspace_path"],audit["subagent_files"],audit["mirrored_rows_suppressed"]),("/w",1,2))
 
-    def test_openclaw_human_tool_turn_and_machine_reset(self):
+    def test_openclaw_human_tool_turn_and_machine_session(self):
         with tempfile.TemporaryDirectory() as temp:
             home=Path(temp)
             folder=home/".qclaw/agents/main/sessions"
@@ -89,7 +89,7 @@ class AgentSources(unittest.TestCase):
             ask="Sender (untrusted metadata):\n```json\n{}\n```\n\n[Sun 2026-03-01 10:00 GMT+8] edit this"
             call=dict(type="toolCall",name="exec",id="t",arguments={"command":"touch README.md"})
             a=event("assistant",[call],2,model="m",usage=dict(input=1,cacheRead=2,cacheWrite=3,output=4,totalTokens=10))
-            journal(folder/"s.jsonl.reset.2026-03-01",[head,event("user",ask,1),a,a,
+            journal(folder/"s.jsonl",[head,event("user",ask,1),a,a,
                     event("toolResult","ok",3,toolCallId="t",isError=False),
                     event("user","Read HEARTBEAT.md if it exists. Reply HEARTBEAT_OK",4),
                     event("assistant","ok",5,usage=dict(input=50,cacheRead=0,cacheWrite=0,output=2,totalTokens=52))])

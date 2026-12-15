@@ -24,7 +24,8 @@ class PriceResources(unittest.TestCase):
                                            "currency":"USD", "models":{"fixture/foo":{"pricing":{"prompt":"0.000001"}}}}))
             with ZipFile(app, "w") as bundle:
                 for path in [*(ROOT/"metrics").glob("*.py"), ROOT/"pipeline/__init__.py",
-                             ROOT/"pipeline/file_lock.py", ROOT/"scripts/build_openrouter_snapshot.py",
+                             ROOT/"pipeline/file_lock.py", ROOT/"pipeline/local_paths.py", ROOT/"pipeline/local_volumes.py",
+                             ROOT/"scripts/build_openrouter_snapshot.py",
                              *(ROOT/"config/native-prices").glob("*.json"), ROOT/"config/openrouter-prices.json"]:
                     bundle.write(path, path.relative_to(ROOT).as_posix())
                 bundle.writestr("scripts/__init__.py", "")

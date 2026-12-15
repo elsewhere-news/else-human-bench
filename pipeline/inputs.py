@@ -4,7 +4,7 @@ from parsers._material_objects import attach_material_objects
 from .run_identity import run_boundary
 
 SCHEMA_VERSION = 2
-L1_REVISION = 6
+L1_REVISION = 7
 CODEX_SOURCE_LABELS = {
     "rollout": "直接读取原始日志",
     "sqlite_history": "从 SQLite 历史投影读取",
@@ -86,7 +86,7 @@ def prepare_sources(records, home):
         for field in ("unassigned_messages", "control_events"):
             for event in s.get(field, []):
                 _source_paths(event, home)
-        unknown_owner = s.get("ownership_status") == "unverified"
+        unknown_owner = s.get("ownership_status") in {"unverified", "unknown", "unassigned"}
         timed = [t for t in s["turns"] if t.get("timestamp")]
         missing = [t for t in s["turns"] if not t.get("timestamp")]
         if not timed:

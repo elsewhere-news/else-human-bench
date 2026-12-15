@@ -11,7 +11,7 @@ CLI = Path(__file__).resolve().parents[1] / "else-human-bench"
 
 
 class RunCli(unittest.TestCase):
-    def test_portable_full_entry_uses_current_directory_and_prints_the_summary_path(self):
+    def test_portable_full_entry_uses_local_app_data_and_prints_the_summary_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
@@ -22,11 +22,14 @@ class RunCli(unittest.TestCase):
             # The portable launcher embeds the normal CLI outside the output directory.
             code = "import runpy,sys; runpy.run_path(sys.argv[1])['main'](sys.argv[2:], portable=True)"
             run = subprocess.run([sys.executable,"-c",code,str(CLI),"--offline",
-                                  "--home",str(home),"--source",str(source)], cwd=root,
-                                 env={**os.environ,"PYTHONPATH":str(CLI.parent),"XDG_CACHE_HOME":str(root/"cache")},
+                                  "--home",str(home),"--personal-export",str(source)], cwd=root,
+                                 env={**os.environ,"HOME":str(home),"USERPROFILE":str(home),"PYTHONPATH":str(CLI.parent),"XDG_CACHE_HOME":str(root/"cache")},
                                  capture_output=True,check=True)
-            card = root / "outputs/local/card_summary.json"
-            self.assertIn(str(card.resolve()),run.stdout.decode())
+            from unittest.mock import patch
+            from pipeline.local_paths import storage_root
+            with patch("pathlib.Path.home", return_value=home):
+                card = storage_root()/"outputs/local/card_summary.json"
+            self.assertIn(str(card), run.stdout.decode())
             self.assertEqual(json.loads(card.read_bytes())["使用规模"]["与助手的会话数"],1)
 
     def test_source_display_names_do_not_change_when_other_records_are_outside_the_window(self):
@@ -82,7 +85,7 @@ class RunCli(unittest.TestCase):
                 self.assertEqual(card["使用规模"]["M 统计口径版本"], manifest["metrics_revision"])
                 self.assertEqual(card["使用规模"]["L1 解析口径版本"], manifest["l1_revision"])
                 canonical = json.loads((out/"canonical_sessions.jsonl").read_bytes())
-                self.assertEqual(canonical["source_home"], str(home.resolve()))
+                self.assertTrue(home.samefile(canonical["source_home"]))
                 self.assertNotIn(str(home.resolve()), json.dumps(card, ensure_ascii=False))
                 self.assertEqual(card["使用规模"]["工具使用会话数"]["确认使用"],0)
                 self.assertEqual(sum(card["使用规模"]["工具使用会话数"].values()),1)

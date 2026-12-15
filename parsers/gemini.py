@@ -1,4 +1,5 @@
 """Desktop agent role/time metadata, CLI recordings, and role-labelled exports."""
+from . import _source_io as source_io
 import hashlib
 import json
 import re
@@ -35,7 +36,7 @@ def matches_discovered(path, head):
 
 
 def _export(path, audit):
-    text = path.read_text(encoding="utf-8-sig")
+    text = source_io.read_text(path, encoding="utf-8-sig")
     if not is_markdown_export(text):
         count(audit, "unsupported_format")
         return
@@ -138,9 +139,9 @@ def _cli_parts(content):
 
 def _read_cli(path, audit):
     if path.suffix != ".jsonl":
-        return json.loads(path.read_bytes())
+        return json.loads(source_io.read_bytes(path))
     metadata, messages = {}, {}
-    with path.open("rb") as stream:
+    with source_io.open_file(path, "rb") as stream:
         for line in stream:
             if not line.strip():
                 continue
@@ -274,10 +275,10 @@ def read_discovered(path, audit):
 
 def parse(home, audit):
     home = Path(home)
-    paths = set((home/".gemini"/"tmp").glob("**/chats/session-*.json*"))
-    paths.update((home/"Library/Caches/com.google.GeminiMacOS/Gemini").glob("*/ChatInfo*.store"))
-    paths.update((home/"Library/Application Support/com.google.GeminiMacOS").glob("**/ChatInfo*.store"))
-    audit["available"] = bool(paths) or (home/".gemini").is_dir()
+    paths = set(source_io.glob(home/".gemini"/"tmp", "**/chats/session-*.json*"))
+    paths.update(source_io.glob(home/"Library/Caches/com.google.GeminiMacOS/Gemini", "*/ChatInfo*.store"))
+    paths.update(source_io.glob(home/"Library/Application Support/com.google.GeminiMacOS", "**/ChatInfo*.store"))
+    audit["available"] = bool(paths) or source_io.is_dir(home/".gemini")
     for path in sorted(paths):
-        if path.is_file():
+        if source_io.is_file(path):
             yield from read_discovered(path, audit)
