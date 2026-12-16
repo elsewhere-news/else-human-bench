@@ -1,8 +1,11 @@
 # else human bench · 匿名统计、官方海报与撤回
 
-开始读日志或运行评测前，你需要按[评测 Skill](../skills/else-human-bench/SKILL.md) 开头所列选项明确选择是否向「elsewhere」回传匿名统计。两种选择都会在本机生成个人报告和统计包 `anonymous_submission.json`。**在电脑上看到这个文件，不代表统计已经上传。**
+**是否分享和是否继续评测，分两次确认。** 按[评测 Skill](../skills/else-human-bench/SKILL.md)先确认读取范围，以及是否向「elsewhere」分享匿名汇总统计。本机扫描完成后，查看[本次预算](RUN_BUDGET.md)，再决定是否继续。
 
-无论是否回传，评测都需要把经复检的对话片段、必要的前情和工具执行信息交给你已登录的模型服务商处理。
+- 首次预检后选择**只看本地使用统计**，即使此前同意分享，也只交付本机使用摘要和来源说明。程序不发起评测模型请求，不生成评分报告或匿名统计包，也不上传或领取海报。
+- 选择标准、轻量或全量后，**继续评测会使用模型服务**。无论是否分享，已登录的模型服务商都会处理复检后的对话片段、必要前情和工具执行信息。正常完成评测后，两种分享选择都会在本机生成个人报告和 `anonymous_submission.json`。**看到这个文件不能说明统计已上传。**
+
+如果切分后重估超出预算上沿，程序会再次暂停。此时已发生的请求仍可能消耗额度。选择停止后，程序不再派发判分请求，也不回传。
 
 本地 HTML 报告的「失分分析」最多引用 3 条你当时的原话。判分后，agent 会把这些片段、必要前情和判分理由复检后合并，最多再请同一模型分析一次。分析不影响分数，失败时保留基础报告，不重试。启动时可以注明「不做额外模型分析」，这不会改变你的回传选择。
 
@@ -21,7 +24,7 @@ python3 -B scripts/submit_anonymous.py --eval-dir "$EVAL_DIR" --record-consent l
 
 `.research-consent.json` 以 `0600` 权限保存本次选择、告知版本、接收地址、授权时间和分享时的私有回执凭据。发行版从 `config/submission.json` 读取默认接收地址。开发和测试可通过 `--endpoint` 或环境变量 `ELSE_HUMAN_BENCH_ENDPOINT` 显式指定地址，授权会绑定所选接收端。
 
-评测结束时，已授权分享且保存了接收地址的流程自动执行上传。若授权时通过 `--endpoint` 指定接收端，上传时也传同一地址。
+评测完成后，只有用户已授权分享且保存了接收地址，agent 才会按流程调用下方命令上传。仅运行评测脚本不会上传。若授权时通过 `--endpoint` 指定接收端，上传时也传同一地址。
 
 ```sh
 python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.json" --confirm-upload
@@ -94,7 +97,7 @@ v7 和 v8 均允许在 `sampling` 下标记 `run_mode`。标准 `standard` 使�
 
 客户端与接收端逐项核对 `coverage.execution` 和 `coverage.sampling`。L2 以 `sampling.sampled_sessions` 对应应评数、`completed_sessions` 对应完成数。L3 使用 `sampling.episodes.selected_episodes` 和 `completed_episodes`。两处都有观测值时必须一致。执行侧缺少计数时使用对应的抽样计数，有应评数和完成数即可复算失败数与失败率。任一阶段失败率严格超过 30% 时不出综合分，即使 `execution` 为空对象。覆盖计数、抽样单位、上限或失败率冲突会被接收端拒收，内部诊断码为 `invalid_coverage`。
 
-回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)、[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)、[判题 3.2 的 v6 样例](../tests/fixtures/research/supervision.json)及[生成 v7 虚构包的回归用例](../tests/test_supervision_contract.py)。
+回传协议排除原始对话、文件内容、路径、会话标识及问卷答案。见[机器可读字段规范](research-submission.schema.json)、[完整覆盖](../tests/fixtures/research/complete.json)、[采集缺口](../tests/fixtures/research/partial.json)、[覆盖折算](../tests/fixtures/research/provisional.json)、[执行缺口](../tests/fixtures/research/execution_degraded.json)、[判题 3.2 的 v6 样例](../tests/fixtures/research/supervision.json)及[生成 v8 虚构包的回归用例](../tests/test_supervision_contract.py)。
 
 ## 与接收服务对接
 
