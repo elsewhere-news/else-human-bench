@@ -111,7 +111,9 @@ def _head(d, rep, title, reviews):
     menu = "".join(f'<a href="#{k}">{v}</a>' for k, v in links)
     notices = []
     if mode == "light":
-        notices.append("轻量评测取样较少，单项分数可能波动或缺失。覆盖不足也会影响总分。")
+        notices.append("轻量评测优先估计总分，五维与单题结果仅供参考。样本不足也会影响总分。")
+    elif mode == "custom":
+        notices.append("本次使用自定义抽样，结果不进入官网的群体图表。")
     if cov["filtered"]:
         notices.append("分数只代表选定范围。使用记录和配色取自整个观察期。")
     if score is None:

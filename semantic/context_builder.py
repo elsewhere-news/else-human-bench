@@ -95,6 +95,8 @@ class SessionView:
         return f"{self.client}:{self.session_id}"
 
     def turn_by_index(self, idx: int) -> TurnView | None:
+        if type(idx) is int and 1 <= idx <= len(self.turns) and self.turns[idx - 1].turn_index == idx:
+            return self.turns[idx - 1]
         for t in self.turns:
             if t.turn_index == idx:
                 return t

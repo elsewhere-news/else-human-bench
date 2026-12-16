@@ -160,9 +160,11 @@ def prepare(args, preflight, sessions, telemetry, manifest):
     owners = index_session_turns(sessions)
     repeated = index_repeated_inputs(sessions)
     pool = {}
-    for kind in ([mode, "light"] if mode == "standard" else [mode]):
+    for kind in (("standard", "light", "full") if mode == "standard" else (mode,)):
+        full = kind == "full"
         cap = LIGHT_SESSIONS if kind == "light" else (args.sample_stratified or args.max_sessions)
-        plan = plan_semantic_sample(filtered, max_sessions=cap, salt=str(args.seed), force_full=args.full,
+        plan = plan_semantic_sample(filtered, max_sessions=cap, salt=str(args.seed), force_full=full,
+                                    light=kind == "light",
                                     raw_telemetry=telemetry)
         if not plan.selected_sessions:
             break
@@ -173,21 +175,18 @@ def prepare(args, preflight, sessions, telemetry, manifest):
                 pool[key] = build_session_view(sessions, s, owners_by_event=owners, evidence=evidence,
                     repeated_inputs=repeated, d5_context=_extract_d5_session_context(telemetry, *key))
             views.append(pool[key])
-        points = (None if args.full or args.max_episodes else LIGHT_DECISIONS if kind == "light"
+        points = (None if full or args.max_episodes else LIGHT_DECISIONS if kind == "light"
                   else args.max_decisions or decision_limit(len(views)))
         item = estimate(views, points=points, workers=args.workers, api=backend in PAID,
                         batch=args.max_items_per_shard > 1 if backend == GUI else args.batch,
                         probe=backend == GUI or not args.skip_canary)
         if not item["l2_requests"]:
             continue
-        item["max_sessions"] = None if args.full else cap
-        item["arc_limit"] = None if args.full else args.max_episodes
+        item["max_sessions"] = None if full else cap
+        item["arc_limit"] = None if full else args.max_episodes
         item["roster"] = _hash(sorted(v.target_key for v in views))
         item["api_price"] = api_scenario(backend, models, _endpoint(args, backend), item["tokens"]["reference"])
         quote["options"][kind] = item
-        # At most one decision point per owned turn. Nothing to economise.
-        if kind == "standard" and len(views) <= LIGHT_SESSIONS and item["readable_turns"] <= LIGHT_DECISIONS:
-            break
     if not quote["options"]:
         return {"status": "no_model_work", "message_zh": "没有可发送给模型的有效对话。仅保留本机使用统计。"}
     if quote["read_quota"]:
@@ -287,6 +286,9 @@ def apply(args, *, gui=False, canary=False):
     if state["choice"] == "light":
         args.max_sessions = LIGHT_SESSIONS
         args.max_decisions = LIGHT_DECISIONS
+    elif state["choice"] == "full":
+        args.full = True
+        args.max_episodes = args.max_decisions = None
     return state
 
 

@@ -128,7 +128,7 @@ def compare_modes(case, repeats):
         counts = {"scored": 0, "five_visible": 0, "total_within_3": 0, "joint": 0, "reduced_credit": 0}
         errors = []
         for i in range(repeats):
-            report, _, _ = trial.sample(f"fiction-{i}", *limits)
+            report, _, _ = trial.sample(f"fiction-{i}", *limits, light=name == "light")
             scores = _scores(report)
             delta, passed = classify(trial.frame.baseline, scores)
             counts["joint"] += all(passed.values())
@@ -139,6 +139,7 @@ def compare_modes(case, repeats):
                 counts["scored"] += 1
                 errors.append(delta["total"])
         counts["total_mean_error_pp"] = round(sum(errors)/len(errors), 3) if errors else None
+        counts["target_passes"] = counts["total_within_3" if name == "light" else "joint"]
         result[name] = counts
     return result
 

@@ -335,6 +335,7 @@ def evaluate_snapshot(
         max_sessions=eff_max,
         salt=eff_salt,
         force_full=eff_full,
+        light=bool(budget_state and budget_state["choice"] == "light"),
         d5_cues=d5_cue_keys(all_sessions, raw_telemetry, repeated_inputs),
         raw_telemetry=raw_telemetry,
     )
@@ -367,8 +368,7 @@ def evaluate_snapshot(
     if budget_state:
         from .budget import verify_draw
         verify_draw(budget_state, views, manifest_sha)
-        if budget_state["choice"] != "custom":
-            sampling_meta["run_mode"] = budget_state["choice"]
+        sampling_meta["run_mode"] = budget_state["choice"]
     # load_snapshot_sessions verified this exact canonical input and telemetry.
     for view in views:
         view.verified_snapshot_sha256 = manifest_sha

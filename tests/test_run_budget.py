@@ -43,7 +43,7 @@ class BudgetTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.snap, self.out = self.root / "snap", self.root / "eval"
-        fixture(self.snap, 112)
+        fixture(self.snap, 175)
         bind_local_snapshot(self.snap)
         self.args = ["--output", str(self.out), "--snapshot", str(self.snap)]
         self.detect = patch("semantic.subagent_bridge.detect_available_harnesses", return_value=[])
@@ -86,7 +86,7 @@ class BudgetTests(unittest.TestCase):
     def test_user_mode_caps_and_receipts_survive_resume(self):
         state = confirm_fixture(self.snap, self.out, mode="light")
         item = state["quote"]["options"]["light"]
-        self.assertEqual((item["sessions"], item["l3_decision_limit"]), (100, 100))
+        self.assertEqual((item["sessions"], item["l3_decision_limit"]), (170, 300))
         worker = Receipts()
         with patch.object(cli, "resolve_routed_backends", return_value=route(worker)):
             for run in (1, 2):
@@ -97,20 +97,20 @@ class BudgetTests(unittest.TestCase):
                 validate_research_submission(data)
                 scope = data["capability_profile"]["coverage"]["sampling"]
                 self.assertEqual(scope["run_mode"], "light")
-                self.assertEqual(scope["sampled_sessions"], 100)
-                self.assertEqual(scope["episodes"]["selected_episodes"], 100)
+                self.assertEqual(scope["sampled_sessions"], 170)
+                self.assertEqual(scope["episodes"]["selected_episodes"], 300)
                 self.assertFalse(scope["filtered_run"])
                 self.assertIn("轻量评测", (self.out/"profile_v1.md").read_text(encoding="utf-8"))
                 self.assertEqual(rep["performance"]["l2_llm_calls"], item["l2_requests"] if run == 1 else 0)
-                self.assertEqual(rep["performance"]["l3_llm_calls"], 100 if run == 1 else 0)
+                self.assertEqual(rep["performance"]["l3_llm_calls"], 300 if run == 1 else 0)
                 totals = run_usage.load(self.out, state)
                 self.assertEqual(totals["starts"], run)
                 self.assertEqual(totals["combined"]["observed_tokens"]["total_tokens"], 126 * len(worker.requests))
-                self.assertEqual(totals["combined"]["attempts"], item["l2_requests"] + 100)
+                self.assertEqual(totals["combined"]["attempts"], item["l2_requests"] + 300)
                 revised = json.loads((self.out / "budget_update.json").read_bytes())
-                self.assertEqual(revised["pending_decisions"], 100 if run == 1 else 0)
+                self.assertEqual(revised["pending_decisions"], 300 if run == 1 else 0)
                 self.assertEqual(revised["observed_tokens"], totals["combined"]["observed_tokens"]["total_tokens"]
-                                 - (12600 if run == 1 else 0))
+                                 - (126 * 300 if run == 1 else 0))
                 for private in ("roster", "secret-", "choice-", "run_budget", "request_chars", "budget_update",
                                 "quote_id", "window_projection", "remaining_pct", "observed_tokens"):
                     self.assertNotIn(private, upload)
@@ -130,11 +130,11 @@ class BudgetTests(unittest.TestCase):
             gui.main(["export-l2", *self.args, *common, "--max-sessions", "5"])
         self.assertEqual(gui.main(["export-l2", *self.args, *common]), 0)
         l2 = json.loads((self.out/"l2_manifest.json").read_bytes())
-        self.assertEqual((l2["total_sessions"], l2["max_decisions"]), (100, 100))
+        self.assertEqual((l2["total_sessions"], l2["max_decisions"]), (170, 300))
         _answer_shards(l2, backend, "l2_segmentation")
         self.assertEqual(gui.main(["import-l2-export-l3", *self.args, *common]), 0)
         l3 = json.loads((self.out/"l3_manifest.json").read_bytes())
-        self.assertEqual(l3["decision_work_items"], 100)
+        self.assertEqual(l3["decision_work_items"], 300)
         self.assertIsNone(l3["budget_update"]["observed_tokens"])
         _answer_shards(l3, backend, "l3_judgement")
         self.assertEqual(gui.main(["import-l3-score", *self.args, *common, "--no-install-id"]), 0)
@@ -158,8 +158,8 @@ class BudgetTests(unittest.TestCase):
             count = len(worker.requests)
             worker.size = 123
             self.assertEqual(cli.main([*self.args, "--no-submission"]), 0)
-            self.assertEqual(worker.requests[count:], ["l3_judgement"]*100)
-            self.assertEqual(run_usage.load(self.out, state)["combined"]["attempts"], count+100)
+            self.assertEqual(worker.requests[count:], ["l3_judgement"]*300)
+            self.assertEqual(run_usage.load(self.out, state)["combined"]["attempts"], count+300)
 
     def test_choice_binds_snapshot_flags_and_only_available_budgets(self):
         options = self.preview()
@@ -169,7 +169,7 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget.confirm(self.out, options["quote_id"], "light")
         with self.assertRaises(ValueError):
-            budget.confirm(self.out, fresh["quote_id"], "full")
+            budget.confirm(self.out, fresh["quote_id"], "custom")
         budget.confirm(self.out, fresh["quote_id"], "standard")
         with patch.object(cli, "resolve_routed_backends", side_effect=AssertionError):
             for extra in (["--full"], ["--workers","2"], ["--seed","42"], ["--model","different"],
@@ -182,10 +182,70 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cli.main(self.args)
 
+    def test_full_is_a_first_class_choice_on_an_ordinary_preflight(self):
+        preview = self.preview()
+        self.assertEqual(list(preview["options"]), ["standard", "light", "full"])
+        self.assertIn("标准评测（推荐）", preview["message_zh"])
+        self.assertIn("大量 token", preview["message_zh"])
+        self.assertNotIn("自定义", preview["message_zh"])
+        option = preview["options"]["full"]
+        self.assertEqual(option["sessions"], 176)
+        self.assertIsNone(option["max_sessions"])
+        self.assertIsNone(option["l3_decision_limit"])
+        budget.confirm(self.out, preview["quote_id"], "full")
+        with patch.object(cli, "resolve_routed_backends", return_value=route(Receipts())):
+            self.assertEqual(cli.main([*self.args, "--no-install-id"]), 0)
+        record = json.loads((self.out / "anonymous_submission.json").read_bytes())
+        validate_research_submission(record)
+        s = record["capability_profile"]["coverage"]["sampling"]
+        self.assertEqual((s["run_mode"], s["sampled_sessions"]), ("full", 176))
+        self.assertEqual((s["max_sessions"], s["episodes"]["limit"]), (None, None))
+        self.assertEqual(s["episodes"]["unit"], "work_arc")
+
+    def test_gui_full_choice_applies_without_manual_limits(self):
+        judge = Fiction()
+        q = confirm_fixture(self.snap, self.out, mode="full", host=judge.model_id)
+        common = ["--judge-model", judge.model_id]
+        self.assertEqual(gui.main(["export-l2", *self.args, *common]), 0)
+        info = json.loads((self.out / "l2_manifest.json").read_bytes())
+        self.assertEqual(info["total_sessions"], q["quote"]["options"]["full"]["sessions"])
+        self.assertEqual(info["sampling_meta"]["run_mode"], "full")
+        self.assertIsNone(info["max_decisions"])
+        self.assertIsNone(info["max_episodes"])
+
+        _answer_shards(info, judge, "l2_segmentation")
+        self.assertEqual(gui.main(["import-l2-export-l3", *self.args, *common]), 0)
+        l3 = json.loads((self.out/"l3_manifest.json").read_bytes())
+        _answer_shards(l3, judge, "l3_judgement")
+        self.assertEqual(gui.main(["import-l3-score", *self.args, *common, "--no-install-id"]), 0)
+        data = json.loads((self.out/"anonymous_submission.json").read_bytes())
+        validate_research_submission(data)
+        meta = data["capability_profile"]["coverage"]["sampling"]
+        self.assertEqual((meta["run_mode"], meta["max_sessions"], meta["episodes"]["limit"]),
+                         ("full", None, None))
+        self.assertEqual(meta["episodes"]["selected_episodes"], meta["episodes"]["eligible_episodes"])
+
+    def test_custom_at_light_caps_stays_local_label_only(self):
+        flags = ["--max-sessions", "170", "--max-decisions", "300"]
+        preview = self.preview(*flags)
+        self.assertEqual(list(preview["options"]), ["custom"])
+        with self.assertRaises(ValueError):
+            budget.confirm(self.out, preview["quote_id"], "light")
+        budget.confirm(self.out, preview["quote_id"], "custom")
+        with patch.object(cli, "resolve_routed_backends", return_value=route(Receipts())):
+            self.assertEqual(cli.main([*self.args, *flags, "--no-install-id"]), 0)
+        record = json.loads((self.out/"anonymous_submission.json").read_bytes())
+        validate_research_submission(record)
+        s = record["capability_profile"]["coverage"]["sampling"]
+        self.assertNotIn("run_mode", s)
+        self.assertEqual((s["max_sessions"], s["episodes"]["limit"]), (170, 300))
+        self.assertIn("自定义评测", (self.out/"profile_v1.md").read_text(encoding="utf-8"))
+
     def test_small_history_custom_and_api(self):
         little = self.preview("--limit", "1")
-        self.assertEqual(list(little["options"]), ["standard"])
-        custom = self.preview("--max-sessions","100", "--max-decisions","100")
+        self.assertEqual(list(little["options"]), ["standard", "light", "full"])
+        self.assertIn("三档预计覆盖相同", little["message_zh"])
+        custom = self.preview("--max-sessions","170", "--max-decisions","300")
         self.assertEqual(list(custom["options"]), ["custom"])
         self.assertEqual(self.preview("--full")["options"]["full"]["l3_decision_limit"], None)
         quote = self.preview("--base-url", "https://api.deepseek.com/v1", "--model", "deepseek-flash",

@@ -108,12 +108,15 @@ def preview_text(quote):
         cap = item["l3_decision_limit"]
         scope = f"最多判 {cap} 个决策点" if cap else (
             f"最多评 {item['arc_limit']} 个工作弧" if item.get("arc_limit") else "不限判分点")
-        lines.append(f"{LABELS[mode]} · {item['sessions']} 场，{scope}。"
+        label = LABELS[mode] + ("（推荐）" if mode == "standard" else "")
+        lines.append(f"{label} · {item['sessions']} 场，{scope}。"
                      f"参考用量 {_amount(budget['reference'])} token"
                      f"（约 {_amount(budget['low'])} 至 {_amount(budget['high'])}），"
                      f"约 {t['low']}–{t['high']} 分钟。")
         if mode == "light":
-            lines.append("轻量沿用标准判据。取样较少，单项更容易波动或缺分，样本不足也会影响总分。")
+            lines.append("轻量沿用相同的 13 题和计分规则，优先估计总分。五维与单题结果仅供参考，样本不足也会影响总分。")
+        elif mode == "full":
+            lines.append("对选定范围内的可读会话和可评点全部评测，可能消耗大量 token 和时间。")
         for sample in item.get("window_estimates", []):
             lines.append(f"按本机同账号、同模型上次用量，预计占{_window(sample['minutes'])}整窗约"
                          f" {sample['low_pp']}–{sample['high_pp']} 个百分点。缓存和同期其他使用会影响估计。")
@@ -121,6 +124,11 @@ def preview_text(quote):
             api = item["api_price"]
             lines.append(f"按 {api['as_of']} DeepSeek Flash 公开价格，假设总量中缓存占 10%、输出占 2.5%，"
                          f"空闲时约 ¥{api['off_peak']:.2f}，高峰约 ¥{api['peak']:.2f}。实际可能更高。")
+    standard = quote["options"].get("standard")
+    light = quote["options"].get("light")
+    if (standard and light and standard["sessions"] == light["sessions"]
+            and standard["readable_turns"] <= light["l3_decision_limit"]):
+        lines.append("这批记录较少，三档预计覆盖相同，轻量可能不会节省用量。")
     if quote["backend"] in ("openai_http", "anthropic_http"):
         lines.append("已指定按量计费 API。实际费用取决于服务、缓存、推理输出和重试。")
     else:

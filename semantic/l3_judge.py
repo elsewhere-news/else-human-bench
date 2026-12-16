@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Iterable
 from copy import deepcopy
+from functools import lru_cache
 from typing import Any
 
 from pipeline.redaction import REDACTION_VERSION, redact_text
@@ -15,6 +16,7 @@ from .cache import SemanticCache
 from .candidates import build_candidate_checks
 from .context_builder import SessionView, render_decision_history, render_prior_brief, repeated_input_notes
 from .llm_client import CODEX_INPUT_CHAR_LIMIT, LLMBackend, LLMError, NonRetryableLLMError, codex_request_text
+from .receipt_references import reference_receipts
 from .schemas import (
     CHECKS,
     EXCLUDED_ATTRIBUTIONS,
@@ -232,11 +234,34 @@ def _prior_brief(view, episode, candidates, ancestors, excluded, budget):
     return [intro, *(v for _, v in rows)], {i for i, _ in rows}
 
 
+class L3InputTooLarge(ValueError):
+    """The complete, masked packet cannot fit even with local references."""
+
+    def __init__(self, chars):
+        super().__init__(f"L3 输入超过 {CODEX_INPUT_CHAR_LIMIT} 字符，无法无损引用至上限内。该请求未发送。")
+        self.chars = chars
+
+
+@lru_cache(maxsize=256)
+def _rubric_chars(check_ids: frozenset[str]) -> int:
+    return len(_compact_l3_prompt(check_ids))
+
+
+def decision_input_chars(view: SessionView, episode: dict, group: list[dict]) -> int:
+    """Size a single pre-judgment group exactly as in the sampling experiments."""
+    try:
+        routing, prompt, _ = _prepare_decision_input(view, episode, group)
+    except L3InputTooLarge as exc:
+        # Do not silently exempt an expensive point from sampling or coverage.
+        return exc.chars
+    return len(prompt) + _rubric_chars(frozenset(c["check_id"] for c in routing))
+
+
 def _prepare_decision_input(
     session_view: SessionView,
     episode: dict,
     candidates: list[dict],
-    *, preview_turns: set[int] | None = None,
+    *, preview_turns: set[int] | None = None, system_prompt: str = L3_SYSTEM_PROMPT,
 ) -> tuple[list[dict], str, set[int]]:
     groups = group_candidates_by_decision(episode, candidates)
     if len(groups) > 1:
@@ -272,10 +297,10 @@ def _prepare_decision_input(
         for row in candidates
     ]
     history = render_decision_history(turns, cutoff=cutoff, preview_turns=preview_turns)
-    routing, prompt = _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted, history)
+    routing, prompt, parts = _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted, history)
     if omitted and preview_turns:
         # The full input already had to omit evidence. Never shorten it again.
-        return _prepare_decision_input(session_view, episode, candidates)
+        return _prepare_decision_input(session_view, episode, candidates, system_prompt=system_prompt)
     if omitted and len(codex_request_text(L3_SYSTEM_PROMPT, prompt)) > CODEX_INPUT_CHAR_LIMIT:
         # A machine block responsible for an isolated turn can be reached again via
         # an earlier readable human turn. Discard only implicated machine blocks,
@@ -289,7 +314,7 @@ def _prepare_decision_input(
         for receipt in sorted(implicated, key=lambda r: (-len(r[1]), r[0], r[1])):
             hidden.add(receipt)
             history = render_decision_history(turns, cutoff=cutoff, omit_prior_receipts=hidden)
-            routing, prompt = _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted, history)
+            routing, prompt, parts = _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted, history)
             if len(codex_request_text(L3_SYSTEM_PROMPT, prompt)) <= CODEX_INPUT_CHAR_LIMIT:
                 break
     # Select extra context only after the mandatory input fits. Earlier explicit
@@ -305,8 +330,18 @@ def _prepare_decision_input(
                 enriched = _wire_decision_packet(
                     session_view, episode, candidates, cutoff_idx, omitted, [*extra, *history])
                 if len(codex_request_text(L3_SYSTEM_PROMPT, enriched[1])) <= CODEX_INPUT_CHAR_LIMIT:
-                    routing, prompt = enriched
+                    routing, prompt, parts = enriched
                     visible.update(extra_turns)
+    # Common case: even the unsliced rubric and the extra compact instructions
+    # fit. Only pay for the exact envelope calculation near the limit.
+    if len(prompt) + len(system_prompt) + len(_L3_WIRE_ECHO) + len(codex_request_text("", "")) > CODEX_INPUT_CHAR_LIMIT:
+        rules = (_compact_l3_prompt(c["check_id"] for c in routing)
+                 if system_prompt == L3_SYSTEM_PROMPT else system_prompt)
+        if len(codex_request_text(rules, prompt)) > CODEX_INPUT_CHAR_LIMIT:
+            rewritten = reference_receipts(prompt, parts)
+            if rewritten is None or len(codex_request_text(rules, rewritten)) > CODEX_INPUT_CHAR_LIMIT:
+                raise L3InputTooLarge(len(rules) + len(prompt))
+            prompt = rewritten
     return routing, prompt, visible
 
 
@@ -344,7 +379,7 @@ def _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted
                      "不能仅凭未重述项目目标或红线判 FAIL，也不可猜测隐藏规则替人加分。"
                      "若已附材料，须区分已提交而正文未呈现与确实未提供；可见的真实风险与明确冲突仍按原标尺。")
     parts += history
-    return routing, redact_text("\n\n".join(parts))
+    return routing, redact_text("\n\n".join(parts)), parts
 
 
 def _render_episode_prompt(session_view: SessionView, episode: dict, candidates: list[dict]) -> tuple[str, set[int]]:
@@ -352,9 +387,9 @@ def _render_episode_prompt(session_view: SessionView, episode: dict, candidates:
     return prompt, valid
 
 
-def _decision_inputs(view: SessionView, episode: dict, candidates: list[dict]):
+def _decision_inputs(view: SessionView, episode: dict, candidates: list[dict], *, system_prompt=L3_SYSTEM_PROMPT):
     for cutoff, group in group_candidates_by_decision(episode, candidates):
-        routing, prompt, visible = _prepare_decision_input(view, episode, group)
+        routing, prompt, visible = _prepare_decision_input(view, episode, group, system_prompt=system_prompt)
         yield cutoff, routing, prompt, visible
 
 
@@ -404,7 +439,10 @@ def focused_packet(view, episode, cutoff, group, original):
     older = {t for t in turns if t < cutoff - 2 and t not in cited}
     if not older:
         return None
-    candidates, brief, visible = _prepare_decision_input(view, episode, group, preview_turns=older)
+    try:
+        candidates, brief, visible = _prepare_decision_input(view, episode, group, preview_turns=older)
+    except L3InputTooLarge:
+        return None
     if candidates != routing or visible != turns:
         return None
     if len(full) - len(brief) < max(16_000, len(full) * .4):
@@ -441,7 +479,12 @@ def pending_sizes(selected, backend, manifest_sha256, cache):
         if not groups:
             continue
         chosen = candidates if cutoff is None else groups[cutoff]
-        inputs = list(_decision_inputs(view, episode, chosen))
+        try:
+            inputs = list(_decision_inputs(view, episode, chosen))
+        except L3InputTooLarge:
+            # This unit fails locally, before any model dispatch. Its worker
+            # records the failure under the ordinary execution coverage rules.
+            continue
         if cache is not None and (cutoff is None or len(groups) == 1):
             hit = cache.get(stage_kind="l3", manifest_sha256=manifest_sha256,
                             spec_version=L3_RUBRIC_VERSION, judge_model=backend.cache_model_id,
@@ -609,7 +652,7 @@ def judge_decision_point(
     group = groups.get(cutoff)
     if not group:
         raise ValueError("Unknown decision cutoff in L3 candidate manifest")
-    candidates, prompt, valid_turns = _prepare_decision_input(session_view, episode, group)
+    candidates, prompt, valid_turns = _prepare_decision_input(session_view, episode, group, system_prompt=system_prompt)
     p_sha = prompt_sha256(system_prompt)
 
     # A stock one-point arc may already have a complete legacy receipt.
@@ -652,7 +695,7 @@ def judge_episode(
     if not candidates:
         return _empty_episode_judgement(episode, backend.model_id, p_sha)
 
-    inputs = list(_decision_inputs(session_view, episode, candidates))
+    inputs = list(_decision_inputs(session_view, episode, candidates, system_prompt=system_prompt))
     target_key = _episode_cache_key(ep_uid, inputs)
 
     if cache is not None:
@@ -732,7 +775,7 @@ def plan_l3_work_units(
                 pre_resolved[uid] = _empty_episode_judgement(episode, backend.model_id, p_sha)
                 continue
             if cache is not None:
-                inputs = list(_decision_inputs(view, episode, candidates))
+                inputs = list(_decision_inputs(view, episode, candidates, system_prompt=system_prompt))
                 hit = cache.get(
                     stage_kind="l3", manifest_sha256=manifest_sha256, spec_version=L3_RUBRIC_VERSION,
                     judge_model=backend.cache_model_id, prompt_sha256=p_sha, target_key=_episode_cache_key(uid, inputs),

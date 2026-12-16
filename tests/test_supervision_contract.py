@@ -67,7 +67,7 @@ class SupervisionContract(unittest.TestCase):
         # The shared v6 fixture remains a coverage check for the previous receiver.
         expected = json.loads(FIXTURE.read_text())
         validate_research_submission(expected)
-        expected["submission_meta"]["bench_versions"]["sampling_design_version"] = 7
+        expected["submission_meta"]["bench_versions"]["sampling_design_version"] = 8
         expected["capability_profile"]["coverage"]["sampling"]["max_sessions"] = 260
         self.assertEqual(example, expected)
         profile = example["capability_profile"]

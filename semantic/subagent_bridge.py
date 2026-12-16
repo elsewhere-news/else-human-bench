@@ -46,6 +46,7 @@ from .l2_segmenter import (
     valid_l2_episodes,
 )
 from .l3_judge import (
+    L3InputTooLarge,
     _finalize_episode_judgement,
     _decision_inputs,
     _packet_ids,
@@ -413,6 +414,7 @@ def _load_selected_views(
     force_full: bool = False,
     stratified_sample: int | None = None,
     sample_seed: int = 20261127,
+    light: bool = False,
 ) -> tuple[list[SessionView], dict[str, Any], str, dict[str, float], dict[str, Any]]:
     sessions, raw_telemetry, manifest_sha = load_snapshot_sessions(snapshot_dir)
     filtered = sessions
@@ -430,7 +432,7 @@ def _load_selected_views(
         filtered = filtered[:limit]
     repeated_inputs = index_repeated_inputs(sessions)
     plan = plan_semantic_sample(filtered, max_sessions=max_sessions if stratified_sample is None else stratified_sample,
-                                salt=str(sample_seed), force_full=force_full,
+                                salt=str(sample_seed), force_full=force_full, light=light,
                                 d5_cues=d5_cue_keys(sessions, raw_telemetry, repeated_inputs),
                                 raw_telemetry=raw_telemetry)
     selected = plan.selected_sessions
@@ -799,12 +801,12 @@ def export_l2_shards(
         force_full=force_full,
         stratified_sample=stratified_sample,
         sample_seed=sample_seed,
+        light=bool(budget_state and budget_state["choice"] == "light"),
     )
     if budget_state:
         from .budget import verify_draw
         verify_draw(budget_state, views, manifest_sha)
-        if budget_state["choice"] != "custom":
-            sampling_meta["run_mode"] = budget_state["choice"]
+        sampling_meta["run_mode"] = budget_state["choice"]
     stage_binding = _binding("l2", judge_model, manifest_sha, uuid.uuid4().hex)
     p_sha = stage_binding["prompt_sha256"]
     cpath = Path(cache_path) if cache_path is not None else (odir / "semantic_cache.sqlite")
@@ -1001,7 +1003,7 @@ def import_l2_and_export_l3(
         item = budget_state["quote"]["options"][choice]
         if (manifest.get("max_decisions") != item["l3_decision_limit"]
                 or manifest.get("max_episodes") != item["arc_limit"]
-                or manifest["sampling_meta"].get("run_mode") != (None if choice == "custom" else choice)
+                or manifest["sampling_meta"].get("run_mode") != choice
                 or manifest.get("sample_salt") != str(budget_state["quote"]["seed"])
                 or soft_max_bytes != manifest["soft_max_bytes"]
                 or max_items_per_shard != manifest["max_items_per_shard"]):
@@ -1129,6 +1131,7 @@ def import_l2_and_export_l3(
         l3_items: list[dict[str, Any]] = []
         ep_meta: dict[str, Any] = {}
         cached_episodes = 0
+        input_limited = 0
 
         sample_options = {"salt": manifest["sample_salt"], "session_weights": manifest["session_weights"]}
         by_decision = manifest.get("max_decisions") is not None
@@ -1145,16 +1148,23 @@ def import_l2_and_export_l3(
         else:
             plan = plan_episode_sample(pairs, max_episodes=manifest["max_episodes"], **sample_options)
         for view, ep, unit_id, cutoff, cands in _selected_l3_units(pairs, plan, by_decision=by_decision):
-            group_items = _l3_items(view, ep, cands, unit_id)
+            meta = {"target_key": view.target_key, "session_key": view.session_key}
+            if cutoff is not None:
+                meta.update(source_ep_uid=ep["ep_uid"], decision_cutoff=cutoff)
+            try:
+                group_items = _l3_items(view, ep, cands, unit_id)
+            except L3InputTooLarge:
+                # This remains a selected, failed unit. Do not reallocate its
+                # seat, export a truncated request or retry an impossible job.
+                ep_meta[unit_id] = {**meta, "input_limit": True}
+                input_limited += 1
+                continue
             ckey = _digest([max_items_per_shard, soft_max_bytes, unit_id, group_items])
             by_cutoff = dict(group_candidates_by_decision(ep, cands))
             groups = {it["item_id"]: {"candidates": it["candidates"], "valid_turns": it["valid_turns"],
                                       "id_map": _packet_ids(by_cutoff[it["decision_turn"]])}
                       for it in group_items}
-            meta = {"target_key": view.target_key, "session_key": view.session_key,
-                    "cache_key": ckey, "candidates": cands, "groups": groups}
-            if cutoff is not None:
-                meta.update(source_ep_uid=ep["ep_uid"], decision_cutoff=cutoff)
+            meta.update(cache_key=ckey, candidates=cands, groups=groups)
             ok = _read_l3_checkpoint(cache, manifest_sha, l3_model, l3_sha, unit_id, meta) is not None
             meta["cached"] = ok
             ep_meta[unit_id] = meta
@@ -1183,7 +1193,8 @@ def import_l2_and_export_l3(
         "complete_sessions": len(l2_records),
         "total_episodes": sum(len(rec["episodes"]) for rec in l2_records),
         "cached_episodes": cached_episodes,
-        "scorable_uncached_episodes": len(ep_meta) - cached_episodes,
+        "scorable_uncached_episodes": len(ep_meta) - cached_episodes - input_limited,
+        "input_limit_episodes": input_limited,
         "decision_work_items": len(l3_items),
         "sampling_meta": {**manifest["sampling_meta"], "episodes": plan.metadata,
                           "action_review": review_stats, "weighted": bool(manifest["sampling_meta"].get("session_weighted") or plan.metadata["weighted"])},
@@ -1244,6 +1255,8 @@ def import_l3_and_score(
             ep_judgements = []
             for ep in rec["episodes"]:
                 for unit_id, meta in units_by_ep.get(ep["ep_uid"], ()):
+                    if meta.get("input_limit"):
+                        continue
                     point = "decision_cutoff" in meta
                     if meta.get("cached") or point:
                         hit = _read_l3_checkpoint(cache, manifest_sha, l3_model, l3_sha, unit_id, meta)
@@ -1359,6 +1372,8 @@ def import_l3_and_score(
             capture_degraded_override = full_gap > CAPTURE_DEGRADED_GAP_RATIO
 
     failed_l2 = l3_manifest["failed_l2_sessions"]
+    errors.extend({"ep_uid": uid, "errors": ["L3 input exceeds the complete packet limit"]}
+                  for uid, meta in ep_meta.items() if meta.get("input_limit"))
     failed_l3 = {error["ep_uid"] for error in errors}
     failed_keys = {tuple(key) for key in failed_l2}
     failed_keys.update(tuple(ep_meta[eid]["session_key"]) for eid in failed_l3)
@@ -1396,7 +1411,8 @@ def import_l3_and_score(
     report["failed_sessions"] = [{"session_key": list(key), "stage": "l2", "error": "unresolved L2 windows"}
                                  for key in failed_l2]
     report["failed_episodes"] = [{"session_key": ep_meta[uid]["session_key"], "ep_uid": uid,
-                                  "error": "unresolved L3 decision groups",
+                                  "error": ("L3 input exceeds the complete packet limit" if ep_meta[uid].get("input_limit")
+                                            else "unresolved L3 decision groups"),
                                   **{key: ep_meta[uid][key] for key in ("source_ep_uid", "decision_cutoff") if key in ep_meta[uid]}}
                                  for uid in sorted(failed_l3)]
     report["failed_items"] = {"l2": l3_manifest["l2_failures"], "l3": errors}

@@ -1087,7 +1087,7 @@ def _research_coverage(report: dict) -> dict:
     coverage = report["coverage"]
     sampling = report.get("sampling") or {}
     episodes = sampling.get("episodes") or {}
-    balanced = sampling.get("sampling_design_version") == 7
+    balanced = sampling.get("sampling_design_version") in (7, 8)
     l3_sampling = _pick(episodes, "total_episodes", "eligible_episodes", "selected_episodes", "completed_episodes")
     if "unit" in episodes:
         l3_sampling["unit"] = episodes["unit"]
@@ -1120,7 +1120,9 @@ def _research_coverage(report: dict) -> dict:
             "policy": sampling_policy if sampling_policy in ("full_scorable", "stratified", "stratified_sessions") else None,
             **_pick(sampling, "total_snapshot_sessions", "total_scorable_sessions", "sampled_sessions"),
             **({"max_sessions": sampling["max_sessions"]} if balanced and "max_sessions" in sampling else {}),
-            **({"run_mode": sampling["run_mode"]} if balanced and "run_mode" in sampling else {}),
+            # A custom choice is labelled locally only. Never infer a public mode from matching caps.
+            **({"run_mode": sampling["run_mode"]} if balanced and "run_mode" in sampling
+               and sampling["run_mode"] != "custom" else {}),
             "completed_sessions": coverage.get("sessions_evaluated"),
             "weighted": bool(report["composite"].get("horvitz_thompson_weighted")),
             "filtered_run": bool(sampling.get("filtered_run")),

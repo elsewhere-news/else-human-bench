@@ -72,6 +72,6 @@ class DimensionThresholdTests(unittest.TestCase):
             self.assertEqual(a[code], b[code])
         # The panel has identical session lengths and equal inclusion probabilities.
         for arm in (a, b):
-            self.assertAlmostEqual(arm["D5"][0], 90)
-        self.assertEqual(a["D5"][2], 90)
+            self.assertAlmostEqual(arm["D5"][0], 82)
+        self.assertEqual(a["D5"][2], 82)
         self.assertLess(b["D5"][2], a["D5"][2])

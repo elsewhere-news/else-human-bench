@@ -136,7 +136,7 @@ class TwoStageCLIContract(unittest.TestCase):
         self.assertEqual(small["performance"]["l2_work_units"], 2)
         self.assertEqual(len(few), 1)
         self.assertFalse(small["sampling"]["filtered_run"])
-        self.assertEqual(small["sampling"]["sampling_design_version"], 7)
+        self.assertEqual(small["sampling"]["sampling_design_version"], 8)
         _, full, all_arcs = self.evaluate("full", 4, "--max-sessions", "2", "--max-episodes", "1", "--full")
         self.assertEqual(full["performance"]["l2_work_units"], 4)
         self.assertEqual(len(all_arcs), 48)
@@ -163,7 +163,7 @@ class TwoStageCLIContract(unittest.TestCase):
             results = {item["item_id"]: {"episodes": judge._episodes(item["prompt"])} for item in items}
             Path(shard["output_path"]).write_text(json.dumps({"binding": shard["binding"], "results": results}))
         manifest = import_l2_and_export_l3(self.snapshot, gui, judge_model=judge.model_id)
-        self.assertEqual(manifest["sampling_meta"]["sampling_design_version"], 7)
+        self.assertEqual(manifest["sampling_meta"]["sampling_design_version"], 8)
         self.assertEqual(manifest["episode_weights"], weights)
         self.assertEqual(set(manifest["ep_meta"]), chosen)
         self.assertEqual(manifest["sampling_meta"]["episodes"]["strata"], report["sampling"]["episodes"]["strata"])

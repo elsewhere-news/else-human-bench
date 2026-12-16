@@ -12,11 +12,11 @@ from typing import Any
 from . import sampling_candidate as balanced
 from .context_builder import _is_metadata_only_turn
 from .candidates import build_candidate_checks
-from .l3_judge import decision_point_id, group_candidates_by_decision
+from .l3_judge import decision_input_chars, decision_point_id, group_candidates_by_decision
 from .method_evidence import linked_method_keys, method_change_keys
 from .schemas import CHECKS, DIMENSIONS, EVENT_TYPES
 
-SAMPLING_DESIGN_VERSION = 7
+SAMPLING_DESIGN_VERSION = 8
 DEFAULT_MAX_SESSIONS = balanced.MAX_SESSIONS
 DEFAULT_MAX_DECISIONS = balanced.MAX_DECISIONS  # ceiling, before transferring slots to L2
 DEFAULT_MAX_EPISODES: int | None = None
@@ -293,10 +293,10 @@ def plan_semantic_sample_v6(sessions, *, max_sessions=140, salt="default", force
                                 _legacy=True, **kwargs)
 
 
-def _balanced_sessions(eligible, limit, salt, cues):
+def _balanced_sessions(eligible, limit, salt, cues, *, light):
     frame = balanced.population(eligible)
     inclusion = {}
-    picked = balanced.select_sessions(frame, salt, limit, inclusion=inclusion)
+    picked = balanced.select_sessions(frame, salt, limit, inclusion=inclusion, light=light)
     groups = defaultdict(list)
     for sid, info in frame.items():
         groups[info.month, info.client, info.depth, inclusion[sid]].append(sid)
@@ -314,7 +314,7 @@ def _balanced_sessions(eligible, limit, salt, cues):
 
 
 def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="default", force_full=False,
-                         _legacy=False,
+                         _legacy=False, light=False,
                          d5_cues: set[str] | None = None, raw_telemetry: dict | None = None,
                          _method_index: _MethodIndex | None = None):
     eligible, excluded = [], Counter()
@@ -337,11 +337,12 @@ def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="d
     if _legacy:
         selected, weights, strata = _sample_month_depth(eligible, cap, salt, d5_cues=d5_cues, method_changes=changes)
     else:
-        selected, weights, strata = _balanced_sessions(eligible, None if force_full else max_sessions, salt, d5_cues)
+        selected, weights, strata = _balanced_sessions(eligible, None if force_full else max_sessions, salt, d5_cues, light=light)
     selected.sort(key=lambda s: (str(s.get("started_at") or ""), _session_id(s)))
     leads = (d5_cues | changes).intersection(weights) if d5_cues is not None else None
     return SamplingPlan(selected, weights, {
         "sampling_design_version": 6 if _legacy else SAMPLING_DESIGN_VERSION,
+        **({"run_mode": "light"} if light else {}),
         "policy": "full_scorable" if cap == total else "stratified_sessions",
         "salt": str(salt), "total_input_sessions": len(sessions), "total_scorable_sessions": total,
         "max_sessions": None if force_full else max_sessions, "sampled_sessions": len(selected),
@@ -350,7 +351,8 @@ def plan_semantic_sample(sessions, *, max_sessions=DEFAULT_MAX_SESSIONS, salt="d
         "excluded_non_scorable_sessions": dict(excluded),
         "full_snapshot_gap_stats": gap,
         "stratification": (["month", "depth_bucket"] if _legacy else ["month", "client", "depth_bucket", "certainty"]),
-        "depth_allocation_weights": dict(V6_DEPTH_ALLOCATION_WEIGHTS if _legacy else DEPTH_ALLOCATION_WEIGHTS),
+        "depth_allocation_weights": dict(V6_DEPTH_ALLOCATION_WEIGHTS if _legacy else
+                                         balanced.LIGHT_DEPTH_PRIORITIES if light else DEPTH_ALLOCATION_WEIGHTS),
         **({} if _legacy else {"large_session_multiple": balanced.LARGE_SESSION_MULTIPLE}),
         "population_depth_counts": dict(depths),
         "sampled_depth_counts": dict(Counter(depth_bucket_for_session(s) for s in selected)),
@@ -616,7 +618,8 @@ def _v6_decisions(candidates, inventory, action_labels, cap, salt):
 
 def plan_decision_sample(pairs, *, max_decisions=_DYNAMIC, salt="default",
                          session_plan: SamplingPlan | None = None, _legacy=False,
-                         session_weights=None, _verified_candidates: dict[str, list[dict]] | None = None
+                         session_weights=None, _verified_candidates: dict[str, list[dict]] | None = None,
+                         _input_lengths: dict[str, int] | None = None,
                          ) -> DecisionSamplingPlan:
     """Sample causal decision points, retaining every candidate at each selected cutoff."""
     pairs = list(pairs)
@@ -629,6 +632,8 @@ def plan_decision_sample(pairs, *, max_decisions=_DYNAMIC, salt="default",
     if max_decisions is not None and max_decisions <= 0:
         raise ValueError("max_decisions must be positive; use --full for a census")
     inventory, candidates, action_labels, blocks = {}, {}, {}, {}
+    packets = {}
+    light = session_plan is not None and session_plan.metadata.get("run_mode") == "light"
     for view, record in pairs:
         if view.target_key in blocks:
             raise ValueError("Duplicate session in decision inventory")
@@ -644,6 +649,8 @@ def plan_decision_sample(pairs, *, max_decisions=_DYNAMIC, salt="default",
                 inventory[uid] = (view, ep["ep_uid"], cutoff)
                 candidates[uid] = {item["check_id"] for item in group}
                 action_labels[uid] = _action_labels(group)
+                if not _legacy and max_decisions is not None and _input_lengths is None:
+                    packets[uid] = (view, ep, group)
         blocks[view.target_key] = balanced.candidate_blocks(arcs)
     cap = len(inventory) if max_decisions is None else min(max_decisions, len(inventory))
     if _legacy:
@@ -659,9 +666,17 @@ def plan_decision_sample(pairs, *, max_decisions=_DYNAMIC, salt="default",
         # Failed L2 sessions remain in execution coverage, never as invented candidates.
         if blocks.keys() - first.keys():
             raise ValueError("L3 includes a session outside the first-stage draw")
+        if cap < len(inventory):
+            # Avoid preparing the same prompts twice when every point fits.
+            # Structural test fixtures have no turns. Verified replays supply lengths.
+            lengths = _input_lengths if _input_lengths is not None else {
+                uid: decision_input_chars(v, ep, group) if getattr(v, "turns", ()) else 0
+                for uid, (v, ep, group) in packets.items()
+            }
+            blocks = {sid: balanced.with_length_bands(group, lengths) for sid, group in blocks.items()}
         strata = []
         second = balanced.select_points(frame, {k: first[k] for k in blocks}, blocks, salt,
-                                        max_decisions, strata=strata)
+                                        max_decisions, strata=strata, light=light)
         chosen = second.keys()
         description = {
             "stratification": ["question_set", "actions", "client", "month", "depth_bucket", "certainty", "block_size"],

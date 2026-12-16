@@ -82,9 +82,9 @@ class EpisodeSamplingTests(unittest.TestCase):
         sampled = plan_decision_sample(pairs, max_decisions=1, session_weights={view.target_key: 2.5})
         self.assertEqual(len(sampled.selected_ids), 1)
         # D1 carries a regular and a conditional question, while D3 carries
-        # just one regular question. Their priorities are sqrt(3)/2 and 1.
+        # just one regular question. Their priorities are (1 + 1.5)/2 and 1.
         probs = {row["cell"][0][0]: row["probability"] for row in sampled.metadata["strata"]}
-        self.assertAlmostEqual(probs["D1-C1"], 3**.5 / (3**.5 + 2))
+        self.assertAlmostEqual(probs["D1-C1"], 5 / 9)
         self.assertAlmostEqual(probs["D3-C2"], 1 - probs["D1-C1"])
         uid, = sampled.selected_ids
         label = "D1-C1" if uid.endswith("/1") else "D3-C2"
