@@ -92,6 +92,7 @@ def evaluate_session_views(
     method_leads: set[str] | None = None,
     continue_on_error: bool = False,
     progress_cb=None,
+    meter=None,
 ) -> dict[str, Any]:
     """Finish L2 before drawing any L3 units; keep decision evidence isolated."""
     if (l2_backend or backend) is None or (l3_backend or backend) is None:
@@ -102,8 +103,9 @@ def evaluate_session_views(
         raise ValueError("max_decisions must be positive")
     start = time.monotonic()
     gate = AdaptiveConcurrencyGate(max(1, workers))
-    l2 = MeteredBackend(l2_backend or backend, gate)
-    l3 = MeteredBackend(l3_backend or backend, gate)
+    l2 = MeteredBackend(l2_backend or backend, gate, meter.observer("l2") if meter else None)
+    l3 = MeteredBackend(l3_backend or backend, gate, meter.observer("l3") if meter else None,
+                        focused_context=bool((routing_meta or {}).get("focused_context")))
     meta = dict(sampling_meta or {})
     meta.setdefault("sampling_design_version", SAMPLING_DESIGN_VERSION)
     meta.setdefault("sampled_sessions", len(session_views))
@@ -149,7 +151,7 @@ def evaluate_session_views(
         pairs = [(v, {**completed[v.target_key], "session_inclusion_probability":
                       1.0 / session_weights[v.target_key] if session_weights is not None else 1.0})
                  for v in session_views if v.target_key in completed]
-        reviewer = MeteredBackend(l2_backend or backend, gate)
+        reviewer = MeteredBackend(l2_backend or backend, gate, meter.observer("review") if meter else None)
         pairs, review, review_errors = review_cli(
             pairs, reviewer, pool, cache=cache, snapshot=manifest_sha256, batched=batch_mode,
             max_retries=max_retries, continue_on_error=continue_on_error)
@@ -173,6 +175,11 @@ def evaluate_session_views(
                                         session_weights=session_weights, session_plan=session_plan)
             selected = [(v, ep, cutoff) for v, rec in pairs for ep in rec["episodes"]
                         for cutoff in sorted(plan.selected_points.get(ep["ep_uid"], ()))]
+        if meter:
+            from .l3_judge import pending_sizes
+            sizes = list(pending_sizes(selected, l3, manifest_sha256, cache))
+            update = meter.checkpoint(len(sizes), sum(sizes))
+            print("[budget] " + json.dumps(update, ensure_ascii=False), flush=True)
         meta["episodes"] = plan.metadata
         meta["weighted"] = bool(meta.get("session_weighted") or plan.metadata["weighted"])
         jobs = {}
@@ -248,6 +255,8 @@ def evaluate_session_views(
         "l3_work_units": len(selected), "l3_llm_calls": l3.calls,
         "l3_batch_fallbacks": 0, "concurrency": gate.stats(), "wall_seconds": round(time.monotonic()-start, 2),
     }
+    if meter:
+        report["performance"]["cumulative"] = meter.summary()
     report = redact_data(report)
     return {"l2_sessions": redact_data(l2_list), "l3_sessions": redact_data(l3_list), "score_report": report,
             "profile_markdown": render_profile_markdown(report), "failed_sessions": report["failed_sessions"],
@@ -277,6 +286,9 @@ def evaluate_snapshot(
     max_retries: int = 3,
     continue_on_error: bool = False,
     progress_cb=None,
+    budget_state=None,
+    meter=None,
+    verified_snapshot=None,
 ) -> dict[str, Any]:
     """Run the two sampling stages from a persisted, full local snapshot."""
     snap = local.checked(snapshot_dir)
@@ -284,7 +296,7 @@ def evaluate_snapshot(
     if redact_text(str(out)) != str(out):
         raise ValueError("Choose an evaluation output path without credential-like text.")
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    all_sessions, raw_telemetry, manifest_sha = load_snapshot_sessions(snap)
+    all_sessions, raw_telemetry, manifest_sha = verified_snapshot or load_snapshot_sessions(snap)
 
     card_path = local.checked(snap / "card_summary.json")
     card_summary = redact_data(json.loads(card_path.read_text(encoding="utf-8"))) if card_path.is_file() else {}
@@ -352,6 +364,11 @@ def evaluate_snapshot(
         for s in selected
     ]
 
+    if budget_state:
+        from .budget import verify_draw
+        verify_draw(budget_state, views, manifest_sha)
+        if budget_state["choice"] != "custom":
+            sampling_meta["run_mode"] = budget_state["choice"]
     # load_snapshot_sessions verified this exact canonical input and telemetry.
     for view in views:
         view.verified_snapshot_sha256 = manifest_sha
@@ -377,7 +394,7 @@ def evaluate_snapshot(
             session_plan=plan,
             method_leads=plan.method_leads,
             continue_on_error=continue_on_error,
-            progress_cb=progress_cb,
+            progress_cb=progress_cb, meter=meter,
         )
 
     _atomic_write_text(

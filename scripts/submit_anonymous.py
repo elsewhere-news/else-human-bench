@@ -610,6 +610,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Use the submission's original evaluation directory for the recorded research choice.")
     if uploading and consent and consent["decision"] == "local_only":
         raise ValueError("用户已选择仅本地保存（local_only），此评测禁止上传。")
+    if uploading:
+        from semantic import budget
+        budget.require_active(file_path.parent, optional=True)
     body = file_path.read_bytes()
     payload = _read_payload(body)
     if args.dry_run:

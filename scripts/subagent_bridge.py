@@ -3,6 +3,7 @@
 
 Subcommands:
   preflight             Check L1 snapshot readiness (low-log / web-only / capture-degraded) & tracks
+  confirm-budget        Record the explicit choice for this local preview
   export-canary         Check canary cache or export 20-case synthetic canary prompts for host subagents
   score-canary          Score host-subagent synthetic canary outputs and update persistent SQLite cache
   export-l2             Export cache-aware L2 windows in bounded worker packets
@@ -11,6 +12,7 @@ Subcommands:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -23,6 +25,7 @@ if str(ROOT) not in sys.path:
 from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
+from semantic import budget, run_usage
 from semantic.canary import DEFAULT_CANARY_CACHE_PATH
 from semantic.sampler import DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS
 from semantic.subagent_bridge import (
@@ -39,12 +42,40 @@ from semantic.subagent_bridge import (
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return execute(argv)
+    except run_usage.BudgetPause as pause:
+        print(json.dumps(pause.event, ensure_ascii=False))
+        return 3
+
+
+def execute(argv):
     parser = RedactingArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pre = sub.add_parser("preflight")
     p_pre.add_argument("--snapshot", type=Path, required=True)
     p_pre.add_argument("--output", type=Path)
+
+    p_pre.add_argument("--backend", default="auto", choices=("auto", *budget.SUBSCRIPTIONS, *budget.PAID, budget.GUI))
+    p_pre.add_argument("--judge-model", help="Host model for native GUI dispatch")
+    p_pre.add_argument("--quota-reference", type=Path, help="Previous exclusive Codex evaluation directory")
+    p_pre.add_argument("--read-quota", action="store_true", help="Read Codex time windows without a model turn")
+    p_pre.add_argument("--model")
+    p_pre.add_argument("--l2-model")
+    p_pre.add_argument("--l3-model")
+    p_pre.add_argument("--reasoning-effort")
+    p_pre.add_argument("--base-url")
+    p_pre.add_argument("--max-retries", type=int, default=3)
+    p_pre.add_argument("--focused-context", action="store_true", help="Experimental local CLI comparison")
+    p_pre.add_argument("--skip-canary", action="store_true")
+    p_pre.add_argument("--batch", action=argparse.BooleanOptionalAction, default=True)
+    p_pre.add_argument("--codex-judge-only", action=argparse.BooleanOptionalAction, default=None)
+
+    p_confirm = sub.add_parser("confirm-budget")
+    p_confirm.add_argument("--output", type=Path, required=True)
+    p_confirm.add_argument("--quote-id", required=True)
+    p_confirm.add_argument("--mode", required=True, choices=("standard", "light", "custom", "full", "continue", budget.STOP))
 
     p_ec = sub.add_parser("export-canary")
     p_ec.add_argument("--output", type=Path, required=True)
@@ -62,22 +93,23 @@ def main(argv: list[str] | None = None) -> int:
     p_l2.add_argument("--snapshot", type=Path, required=True)
     p_l2.add_argument("--output", type=Path, required=True)
     p_l2.add_argument("--judge-model", required=True)
-    p_l2.add_argument("--workers", type=int, default=DEFAULT_TARGET_WORKERS)
-    p_l2.add_argument("--soft-max-bytes", type=int, default=DEFAULT_SOFT_MAX_BYTES)
-    p_l2.add_argument("--max-items-per-shard", type=int, default=DEFAULT_MAX_ITEMS_PER_SHARD,
-                      help="Cap on work items per GUI packet; L2 groups only eligible short sessions, up to 3; 1 isolates each item")
     p_l2.add_argument("--cache", type=Path)
-    p_l2.add_argument("--session-id", action="append", default=[])
-    p_l2.add_argument("--client", action="append", default=[])
-    p_l2.add_argument("--limit", type=int)
-    p_l2.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS)
-    l3_sample = p_l2.add_mutually_exclusive_group()
-    l3_sample.add_argument("--max-decisions", type=int,
-                           help=f"Override the L3 point cap (default: 435 to {DEFAULT_MAX_DECISIONS}, based on selected sessions)")
-    l3_sample.add_argument("--max-episodes", type=int, help="Use work-arc sampling with this L3 limit")
-    p_l2.add_argument("--full", action="store_true", help="Use all readable sessions and judge all eligible work arcs")
-    p_l2.add_argument("--sample-stratified", type=int)
-    p_l2.add_argument("--seed", type=int, default=20261127)
+    for stage in (p_pre, p_l2):
+        stage.add_argument("--workers", type=int, default=DEFAULT_TARGET_WORKERS)
+        stage.add_argument("--soft-max-bytes", type=int, default=DEFAULT_SOFT_MAX_BYTES)
+        stage.add_argument("--max-items-per-shard", type=int, default=DEFAULT_MAX_ITEMS_PER_SHARD,
+                          help="Cap on work items per GUI packet; L2 groups only eligible short sessions, up to 3; 1 isolates each item")
+        stage.add_argument("--session-id", action="append", default=[])
+        stage.add_argument("--client", action="append", default=[])
+        stage.add_argument("--limit", type=int)
+        stage.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS)
+        l3_sample = stage.add_mutually_exclusive_group()
+        l3_sample.add_argument("--max-decisions", type=int,
+                               help=f"Override the L3 point cap (default: 435 to {DEFAULT_MAX_DECISIONS}, based on selected sessions)")
+        l3_sample.add_argument("--max-episodes", type=int, help="Use work-arc sampling with this L3 limit")
+        stage.add_argument("--full", action="store_true", help="Use all readable sessions and judge all eligible work arcs")
+        stage.add_argument("--sample-stratified", type=int)
+        stage.add_argument("--seed", type=int, default=20261127)
 
     p_l3 = sub.add_parser("import-l2-export-l3")
     p_l3.add_argument("--snapshot", type=Path, required=True)
@@ -108,11 +140,16 @@ def main(argv: list[str] | None = None) -> int:
         from pipeline.snapshot_policy import require_current
         require_current(args.snapshot)
     if args.cmd == "preflight":
-        res = preflight_snapshot(args.snapshot, output_dir=args.output)
+        res = preflight_snapshot(args.snapshot, output_dir=args.output, budget_args=args)
         print(json.dumps(redact_data(res), ensure_ascii=False, indent=2))
         return 0
 
+    if args.cmd == "confirm-budget":
+        print(json.dumps(budget.confirm(args.output, args.quote_id, args.mode), ensure_ascii=False))
+        return 0
+
     if args.cmd == "export-canary":
+        budget.apply(args, gui=True, canary=True)
         res = export_canary_pack(
             args.output,
             judge_model=args.judge_model,
@@ -122,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "score-canary":
+        budget.apply(args, gui=True, canary=True)
         res = score_canary_pack(
             args.output,
             judge_model=args.judge_model,
@@ -140,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["passed"] else 1
 
     if args.cmd == "export-l2":
+        state = budget.apply(args, gui=True)
         manifest = export_l2_shards(
             args.snapshot,
             args.output,
@@ -156,18 +195,19 @@ def main(argv: list[str] | None = None) -> int:
             max_decisions=args.max_decisions,
             force_full=args.full,
             stratified_sample=args.sample_stratified,
-            sample_seed=args.seed,
+            sample_seed=args.seed, budget_state=state,
         )
         compact = {k: v for k, v in manifest.items() if k not in ("session_meta", "session_weights")}
         print(json.dumps(redact_data(compact), ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "import-l2-export-l3":
+        state = budget.apply(args, gui=True, canary=True)
         res = import_l2_and_export_l3(
             args.snapshot,
             args.output,
             judge_model=args.judge_model,
-            l3_judge_model=args.l3_judge_model,
+            l3_judge_model=args.l3_judge_model, budget_state=state,
             target_workers=args.workers,
             soft_max_bytes=args.soft_max_bytes,
             max_items_per_shard=args.max_items_per_shard,
@@ -178,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if res.get("status") == "needs_retry" else 0
 
     if args.cmd == "import-l3-score":
+        state = budget.require_active(args.output, backend=budget.GUI, snapshot=args.snapshot)
+        if args.judge_model and budget._hash(args.judge_model) != state["quote"]["gui_model"]:
+            raise ValueError("当前宿主模型与预检不一致。")
         res = import_l3_and_score(
             args.snapshot,
             args.output,

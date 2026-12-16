@@ -1,6 +1,6 @@
 ---
 name: else-human-bench
-description: Evaluate human–AI collaboration using local agent histories and the user’s signed-in subscription. Before evaluation, ask the user to choose local results only or automatic sharing of anonymous aggregate statistics for research and an official poster.
+description: Evaluate human–AI collaboration using local agent histories and the user’s signed-in subscription. Before evaluation, ask the user to choose local results only or automatic sharing of anonymous aggregate statistics for research and an official poster. After the scan, show the local cost preview and wait for a separate run mode choice before any model calls.
 ---
 
 # else human bench · 个人 AI 协作能力评测（计分 v4.1）
@@ -15,20 +15,22 @@ description: Evaluate human–AI collaboration using local agent histories and t
 >
 > else human bench 默认只读扫描本地应用的会话目录，跳过能识别的云盘、网络挂载和仅在线文件。不会普查桌面、文稿、下载目录或浏览器缓存。若有自定义同步目录，可以在回复中指定要排除的位置。
 >
-> 评测默认选取最多 **260 场可读对话**。选满 260 场时，最多评 435 个决策点。对话较少时，判分上限随之提高，最高 555 点。
+> 我会先整理本机记录，给你看预计用量和耗时，再等你选择标准评测、轻量评测或只看本地使用统计。标准最多取 260 场对话，轻量最多取 100 场。记录少时，两档可能相同。
 >
-> **无论你是否向「elsewhere」回传统计，评测都需要你已登录的模型服务切分对话和打分。** 评测用到的对话片段、必要的前情和工具执行信息会发给对应的模型服务商，使用你现有的订阅额度。程序会在发送前遮住能识别的常见密钥和密码。服务商收到的片段仍可能包含对话和工作内容。
+> 支持查询的订阅可显示剩余额度和重置时间。为避免混用不同账户和套餐，程序会在本机用本次随机盐生成匹配码，不保存账号原值。你可以注明「不查额度」。
+>
+> **如果你决定继续评测，切分和打分会使用你已登录的模型服务。** 评测用到的对话片段、必要的前情和工具执行信息会发给对应的模型服务商，使用你现有的订阅额度。程序会在发送前遮住能识别的常见密钥和密码。服务商收到的片段仍可能包含对话和工作内容。
 >
 > HTML 报告的「失分分析」最多引用 3 条你当时的原话，请将报告留在本机。agent 会把这几条复检过的片段、必要前情和判分理由合在一起，最多再请已登录的模型分析一次。分析不影响分数，原话和分析都不进入匿名统计包。你可以在回复时注明「不做额外模型分析」。
 >
-> 下面的选择只决定是否向「elsewhere」分享匿名统计。
+> 以下两种选择都允许本机只读扫描。若稍后只看使用统计，两种选择都不会向「elsewhere」回传。
 >
 > 1. **回传匿名统计，领取官方海报。**「elsewhere」收到分数、题数等匿名汇总，用于群体研究和生成海报。保留本地回执即可撤回。领海报时可以选填昵称。
 > 2. **不向「elsewhere」回传统计。** 程序将个人报告保存在本机。
 >
-> 回复 **1** 或 **2** 即可开始。
+> 回复 **1** 或 **2** 即可开始本机扫描。
 
-两种选择都授权 agent 在本机只读扫描，并使用已登录的订阅完成评测。未明确选择时暂停。
+首次选择只确定扫描及后续分享意愿。未明确选择时暂停。扫描结束后必须单独确认预算，用户在看到本次预算前说的“开始”“直接跑”不能代替确认。
 
 若用户明确不做额外模型分析，CLI 生成报告时省略 `--review-backend "$CLI_BACKEND"`，GUI 省略 `--export-review`，跳过额外派发与回执导入。两种方式都照常交付已有判分和本地报告。不要为此另行提问。
 
@@ -58,16 +60,34 @@ EVAL_DIR="$RUN_DIR/eval"
 "$PY" -B scripts/submit_anonymous.py --eval-dir "$EVAL_DIR" --record-consent local_only
 ```
 
-## 扫描与抽样
+## 扫描与预算确认
+
+如果用户注明「不查额度」，去掉下方的 `--read-quota`。指定范围、抽样上限、种子或并发时，预检和正式评测必须使用相同参数。预检只核对订阅状态并在本机规划，不调用模型。
+
 
 ```sh
 "$PY" -B else-human-bench --output "$SNAP_DIR"
-"$PY" -B scripts/subagent_bridge.py preflight --snapshot "$SNAP_DIR" --output "$EVAL_DIR"
+"$PY" -B scripts/subagent_bridge.py preflight --snapshot "$SNAP_DIR" --output "$EVAL_DIR" --read-quota
 ```
 
 L1 和 M1–M5 在允许读取的范围内对整个观测窗口全量处理。先查看 `source_coverage.md` 的读取范围，交付时简述跳过的来源和覆盖局限。旧快照可以在本机核对或重建基础报告。新的模型处理须使用本版采集的快照，不要手改清单或复用旧分片。就绪状态为 `empty_or_web_only` 时，按 `stop_friendly_notice` 展示覆盖说明并结束。样本少或采集残缺时保留相应状态。
 
-抽样口径 7 由程序统一执行，CLI 和 GUI 采用同一套规则。
+预检输出的 `budget` 是本次唯一有效的预算依据。按以下顺序执行。
+
+1. 若返回 `needs_host_model`，不用派发任务。先确认当前宿主实际模型名为 `JUDGE_MODEL`，按原参数加 `--backend host_subagent --judge-model "$JUDGE_MODEL"` 重做预检。若为 `no_model_work`，说明原因，交付本机使用统计后结束。读取缺口可能导致无综合分时，先明确告知。
+2. 向用户展示可读数量、`budget.backend`、`budget.message_zh`。保留用量范围、时间范围、估算条件及余额重置时间。没有扣额比例时不要从 token、API 价格或月费反推。**停下，等用户选择。** 只给出实际返回的档位与「只看本地使用统计」。此时禁止启动 CLI 校准、导出探针、分片、补跑、失分分析或上传。
+3. 将本次 `budget.quote_id` 原样设为 `QUOTE_ID`。按明确答复把 `MODE` 设为 `standard`（标准）、`light`（轻量）或 `stats_only`（只看本地统计）。指定上限或不限量时，用户确认该预算后才可选 `custom` 或 `full`。不得把标准评测映射到 `--full`。执行以下命令。
+
+```sh
+"$PY" -B scripts/subagent_bridge.py confirm-budget --output "$EVAL_DIR" --quote-id "$QUOTE_ID" --mode "$MODE"
+```
+
+4. 返回 `stopped` 或用户选择只看统计时，提供本机 `card_summary.json` 和 `source_coverage.md`，简述活跃天数、会话、真人发言轮数、已记录 token 及其覆盖，缺失留空。**到此结束，不再运行后续命令，不问昵称、不回传。** 只有 `approved` 才能继续。轻量上限由程序读取，正式命令不要另加两个 100。续跑沿用原目录、模型、选项和已确认的预算，不重建授权。
+5. 切分后程序按尚未命中缓存的判分请求重估用量。正常返回 `budget_update` 时继续。若退出码 3、状态 `needs_budget_confirmation`，必须先停下。说明已观测用量（未知时不填）、剩余估计、原上沿和新上沿，等待「继续」或「停止」。用**新返回的** `quote_id` 和 `continue` 或 `stats_only` 再执行确认命令。只有选择继续，才原样重跑暂停的 CLI 评测或 GUI 导入命令。不要重做 L1。详见[运行预算](../../docs/RUN_BUDGET.md)。
+
+### 两档抽样
+
+标准和轻量均执行口径 7，沿用同一套校准、13 道题、计分、匿名统计结构与海报流程。轻量最多切分 100 场、判 100 个决策点，覆盖不足时仍按原规则计分和显示进度。下列动态上限适用于标准档。
 
 - L2 默认最多切分 260 场可读会话。超过上限时保留占总轮数特别高的会话，其他会话按月份、使用的 agent 和真人轮数平衡抽取。不能根据复用、交接与文件写入线索增删入选会话。
 - L3 默认判分上限随入选会话数调整。140 场以内最多 555 点，141–259 场时为 695 减去入选场数，260 场及以上最多 435 点。可评点不足时全取。选点综合考虑每个点涉及的全部题型和不同会话的覆盖。每个入选点的所有候选都要判定。计分使用两阶段实际入样概率的倒数，实际有效题数按真实判定统计。
@@ -75,14 +95,14 @@ L1 和 M1–M5 在允许读取的范围内对整个观测窗口全量处理。�
 
 ## 首选轨 · 本地订阅 CLI
 
-按预检结果执行。`recommended_track=local_cli` 时，将 `CLI_BACKEND` 设为 `local_cli_harnesses` 的首项，保留返回的后端标识。预检优先列出当前 agent 已登录的本地订阅 CLI。符合门槛的 L2 短会话最多三场一包，每场独立校验。其余 L2 主窗口和各个 L3 决策点使用独立请求。抽题前，同一 L2 模型会复核验证设计、授权与审阅、方法设计与采用，以及容易与咨询、排错混淆的方向选择。同轮命中两道 D4 题时另核对是否有两个独立选择。每组最多十个不同会话的片段，复核只检查归类，不给分。复核用量已计入 L2。主对话只需启动流水线、读取进度并交付报告。当 `CLI_BACKEND=codex_cli` 时，默认使用评测专用指令，关闭命令和搜索，校准与评测采用一致的配置。
+按确认结果执行。预算中的后端为订阅 CLI 时，将 `CLI_BACKEND` 设为返回的 `backend`，保留原标识。预检优先列出当前 agent 已登录的本地订阅 CLI。符合门槛的 L2 短会话最多三场一包，每场独立校验。其余 L2 主窗口和各个 L3 决策点使用独立请求。抽题前，同一 L2 模型会复核验证设计、授权与审阅、方法设计与采用，以及容易与咨询、排错混淆的方向选择。同轮命中两道 D4 题时另核对是否有两个独立选择。每组最多十个不同会话的片段，复核只检查归类，不给分。复核用量已计入 L2。主对话只需启动流水线、读取进度并交付报告。当 `CLI_BACKEND=codex_cli` 时，默认使用评测专用指令，关闭命令和搜索，校准与评测采用一致的配置。
 
 ```sh
 "$PY" -B scripts/run_semantic_eval.py --backend "$CLI_BACKEND" --snapshot "$SNAP_DIR" --output "$EVAL_DIR" --workers 12 --continue-on-error
 "$PY" -B scripts/build_report.py --eval-dir "$EVAL_DIR" --snapshot "$SNAP_DIR" --html-out "$EVAL_DIR/else-human-bench-report.html" --review-backend "$CLI_BACKEND"
 ```
 
-此流程使用预检确认的订阅 CLI。需要对比单条和合包时，单条组加 `--no-batch`，两组分别使用独立评估目录和语义缓存。如果校准时首选 CLI 的订阅已无法使用，按预检顺序尝试其他可用订阅 CLI，并将 `CLI_BACKEND` 更新为最终完成判分的后端。无可用 CLI 或预检直接给出 `host_subagent` 时，进入下面的 GUI 轨。
+此流程使用预检确认的订阅 CLI。需要对比单条和合包时，单条组加 `--no-batch`，两组分别使用独立评估目录和语义缓存。预检确认 `host_subagent` 后进入 GUI 轨。若订阅不可用、须切换服务或另选宿主模型，保留原快照和回执，换一个新的评测子目录，沿用用户明确选择的回传方式并按新通道重新预检、确认预算。已花费的部分另报。不要自动切换为付费 API。
 
 「失分分析」只用本次 L3 已登录的订阅和判分模型，最多将 3 个案例合并为一次请求。没有可核实的案例、订阅或模型无法确认、请求失败或回执不合格时，保留基础报告。此步骤不重试、不切换服务、不使用付费 API。重新生成已有报告时省略 `--review-backend`。
 
@@ -100,7 +120,7 @@ L1 和 M1–M5 在允许读取的范围内对整个观测窗口全量处理。�
    "$PY" -B scripts/subagent_bridge.py score-canary --output "$EVAL_DIR" --judge-model "$JUDGE_MODEL"
    ```
 
-   探针未通过时更换合适的模型重新导出、执行与校准，最终展示真实校准状态。
+   探针未通过时说明实际校准状态。换宿主模型前按前述规则重新预检，禁止沿用原预算或旧分片。
 
 2. 导出 L2。每个 item 是一场会话的一个窗口。符合门槛的短会话最多三条一包，其他窗口独立派发，输入 JSON 有约 38 KB 的软上限。每包只派一个 worker，使主对话只需管理分片和完成状态。做严格单条对照时，用独立评估目录并给下列命令加 `--max-items-per-shard 1`。L3 继承此设置，也可在 `import-l2-export-l3` 时显式覆写。
 
@@ -140,7 +160,7 @@ L1 和 M1–M5 在允许读取的范围内对整个观测窗口全量处理。�
 
 ## 交付个人报告
 
-提供本地 Markdown 和 HTML 报告。向用户解释分数时，聚焦这批会话里能观察到的人的选择。用量和步数只描述使用情况，作品质量和 agent 自行完成的动作不能代替人的判断。
+提供本地 Markdown 和 HTML 报告。明确标准或轻量、抽中和完成数、评分覆盖，以及本地 `run_usage.json` 的累计实测用量与回执覆盖（如有）。GUI 没有原生回执时只报实际完成数，不拿预测当实测。向用户解释分数时，聚焦这批会话里能观察到的人的选择。用量和步数只描述使用情况，作品质量和 agent 自行完成的动作不能代替人的判断。
 
 HTML 的「失分分析」只解释已有判定，不重新评分。区分已达到基础要求和未达要求，样本不足不算一次失分。报告首尾的标志均链接到[项目官网](https://elsewhere.news/bench)。如需介绍项目，分享官网链接。个人报告、复检片段、分析请求和回执都须留在本机，禁止随匿名统计包发送。
 

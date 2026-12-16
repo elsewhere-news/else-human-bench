@@ -164,6 +164,7 @@ def preflight_snapshot(
     snapshot_dir: Path | str,
     *,
     output_dir: Path | str | None = None,
+    budget_args=None,
 ) -> dict[str, Any]:
     """Inspect an L1 snapshot for low-log / web-only readiness and available execution tracks."""
     sdir = Path(snapshot_dir)
@@ -186,7 +187,9 @@ def preflight_snapshot(
 
     sessions, raw_telemetry, manifest_sha = load_snapshot_sessions(sdir)
     total_sessions = len(sessions)
-    sample_preview = plan_semantic_sample(sessions, max_sessions=DEFAULT_MAX_SESSIONS, raw_telemetry=raw_telemetry)
+    sample_preview = plan_semantic_sample(sessions, max_sessions=DEFAULT_MAX_SESSIONS,
+                                          salt=str(getattr(budget_args, "seed", 20261127)),
+                                          raw_telemetry=raw_telemetry)
     sp_meta = sample_preview.metadata
     scorable_sessions = sp_meta["total_scorable_sessions"]
     metadata_only_sessions = sp_meta["excluded_non_scorable_sessions"].get("metadata_only", 0)
@@ -255,6 +258,9 @@ def preflight_snapshot(
         "recommended_track": recommended_track,
         "friendly_message_zh": msg,
     }
+    if budget_args is not None and status != "empty_or_web_only":
+        from .budget import prepare
+        res["budget"] = prepare(budget_args, res, sessions, raw_telemetry, manifest_sha)
     if output_dir is not None:
         _atomic_write_json(Path(output_dir) / "preflight.json", res)
     return res
@@ -773,6 +779,7 @@ def export_l2_shards(
     force_full: bool = False,
     stratified_sample: int | None = None,
     sample_seed: int = 20261127,
+    budget_state=None,
 ) -> dict[str, Any]:
     """Pack uncached L2 windows into byte- and item-bounded worker packets."""
     if max_items_per_shard < 1 or soft_max_bytes < 1:
@@ -793,6 +800,11 @@ def export_l2_shards(
         stratified_sample=stratified_sample,
         sample_seed=sample_seed,
     )
+    if budget_state:
+        from .budget import verify_draw
+        verify_draw(budget_state, views, manifest_sha)
+        if budget_state["choice"] != "custom":
+            sampling_meta["run_mode"] = budget_state["choice"]
     stage_binding = _binding("l2", judge_model, manifest_sha, uuid.uuid4().hex)
     p_sha = stage_binding["prompt_sha256"]
     cpath = Path(cache_path) if cache_path is not None else (odir / "semantic_cache.sqlite")
@@ -945,6 +957,7 @@ def import_l2_and_export_l3(
     soft_max_bytes: int | None = None,
     max_items_per_shard: int | None = None,
     allow_partial: bool = False,
+    budget_state=None,
 ) -> dict[str, Any]:
     """Validate L2 subagent outputs, checkpoint valid sessions to SQLite, export retries or L3 shards."""
     odir = local.artifact(output_dir)
@@ -981,6 +994,18 @@ def import_l2_and_export_l3(
         if (s.get("client"), s.get("session_id")) in selected_keys
     }
 
+    if budget_state:
+        from .budget import verify_draw
+        verify_draw(budget_state, list(views_by_key.values()), current_sha)
+        choice = budget_state["choice"]
+        item = budget_state["quote"]["options"][choice]
+        if (manifest.get("max_decisions") != item["l3_decision_limit"]
+                or manifest.get("max_episodes") != item["arc_limit"]
+                or manifest["sampling_meta"].get("run_mode") != (None if choice == "custom" else choice)
+                or manifest.get("sample_salt") != str(budget_state["quote"]["seed"])
+                or soft_max_bytes != manifest["soft_max_bytes"]
+                or max_items_per_shard != manifest["max_items_per_shard"]):
+            raise ValueError("分片配置与已确认预算不一致。")
     cache = SemanticCache(manifest["cache_path"])
     errors: list[dict[str, Any]] = []
     l2_records: list[dict[str, Any]] = []
@@ -1165,6 +1190,10 @@ def import_l2_and_export_l3(
         "episode_weights": plan.episode_weights,
         "ep_meta": ep_meta,
     }
+    if budget_state:
+        from .run_usage import revise
+        sizes = [len(item["prompt"]) + len(_l3_shard_prompt([item])) for item in l3_items]
+        l3_manifest["budget_update"] = revise(odir, budget_state, len(sizes), sum(sizes))
     l3_binding["selection_sha256"] = _l3_selection_sha(l3_manifest)
     l3_manifest["shards"] = _write_shards(odir, l3_items, l3_binding, soft_max_bytes, max_items_per_shard)
     _atomic_write_json(l3_manifest_path, l3_manifest)

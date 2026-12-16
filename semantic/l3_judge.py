@@ -14,7 +14,7 @@ from . import L3_RUBRIC_VERSION
 from .cache import SemanticCache
 from .candidates import build_candidate_checks
 from .context_builder import SessionView, render_decision_history, render_prior_brief, repeated_input_notes
-from .llm_client import CODEX_INPUT_CHAR_LIMIT, LLMBackend, codex_request_text
+from .llm_client import CODEX_INPUT_CHAR_LIMIT, LLMBackend, LLMError, NonRetryableLLMError, codex_request_text
 from .schemas import (
     CHECKS,
     EXCLUDED_ATTRIBUTIONS,
@@ -236,6 +236,7 @@ def _prepare_decision_input(
     session_view: SessionView,
     episode: dict,
     candidates: list[dict],
+    *, preview_turns: set[int] | None = None,
 ) -> tuple[list[dict], str, set[int]]:
     groups = group_candidates_by_decision(episode, candidates)
     if len(groups) > 1:
@@ -270,8 +271,11 @@ def _prepare_decision_input(
         if "event_turn_indices" in row else row
         for row in candidates
     ]
-    history = render_decision_history(turns, cutoff=cutoff)
+    history = render_decision_history(turns, cutoff=cutoff, preview_turns=preview_turns)
     routing, prompt = _wire_decision_packet(session_view, episode, candidates, cutoff_idx, omitted, history)
+    if omitted and preview_turns:
+        # The full input already had to omit evidence. Never shorten it again.
+        return _prepare_decision_input(session_view, episode, candidates)
     if omitted and len(codex_request_text(L3_SYSTEM_PROMPT, prompt)) > CODEX_INPUT_CHAR_LIMIT:
         # A machine block responsible for an isolated turn can be reached again via
         # an earlier readable human turn. Discard only implicated machine blocks,
@@ -374,6 +378,84 @@ def _read_decision_checkpoint(cache, key, cutoff, candidates, valid_turns):
     return payload, call
 
 
+# Experimental, CLI only. Never economize on permissions, delivery, faults,
+# verification or cross-session evidence. A mixed cutoff takes the strict path.
+_FOCUS_CHECKS = {"D1-C1", "D1-C2", "D1-C3", "D2-C1", "D3-C2", "D4-C1"}
+_FOCUS_RULE = (
+    "\n本次请求只缩短此前常规成功且未证实展示的后台长命令，首尾预览带 truncated 标记。"
+    "若缺少原件会影响判断，只返回空 checks 数组请求完整上下文，程序会另行补证。"
+    "不得因预览缺失认定人未交代条件。"
+)
+
+
+def focused_packet(view, episode, cutoff, group, original):
+    """Same cutoff, candidate identities and valid citations. All human text stays."""
+    routing, full, turns = original
+    if (len(full) < 24_000 or not group or not {c["check_id"] for c in group} <= _FOCUS_CHECKS
+            or cutoff < 4 or view.is_calibration):
+        return None
+    human = view.turn_by_index(cutoff)
+    if (not human or len(human.user_text.strip()) < 32 or human.answer_parts or human.human_gates
+            or human.possible_text_sources or human.delegated_predecessor
+            or re.search(r"日志|工具|命令|回执|输出|第.{0,4}[步条个]|\b(logs?|tools?|command|output|step)\b",
+                         human.user_text, re.I)):
+        return None
+    cited = {i for c in group for i in c.get("event_turn_indices", ())}
+    older = {t for t in turns if t < cutoff - 2 and t not in cited}
+    if not older:
+        return None
+    candidates, brief, visible = _prepare_decision_input(view, episode, group, preview_turns=older)
+    if candidates != routing or visible != turns:
+        return None
+    if len(full) - len(brief) < max(16_000, len(full) * .4):
+        return None
+    return brief
+
+
+def _request_spec(backend, cutoff, candidates, bindings, valid_turns, system_prompt, user_prompt,
+                  manifest_sha256, cache):
+    compact = system_prompt == L3_SYSTEM_PROMPT
+    schema = deepcopy(L3_WIRE_RESPONSE_SCHEMA if compact else L3_RESPONSE_SCHEMA)
+    schema["properties"]["checks"]["items"]["properties"]["candidate_id"]["enum"] = list(bindings)
+    if compact:
+        system_prompt = _compact_l3_prompt(row["check_id"] for row in candidates)
+    key = None
+    if cache is not None:
+        key = dict(
+            stage_kind="l3_decision",
+            manifest_sha256=manifest_sha256,
+            spec_version=L3_RUBRIC_VERSION,
+            judge_model=backend.cache_model_id,
+            prompt_sha256=prompt_sha256(system_prompt),
+            target_key=_digest([backend.backend_name, "l3_judgement", cutoff, user_prompt, schema,
+                                candidates, bindings, sorted(valid_turns)]),
+        )
+    return compact, system_prompt, schema, key
+
+
+def pending_sizes(selected, backend, manifest_sha256, cache):
+    """Reprice only decisions whose exact rendered requests have no valid receipt."""
+    for view, episode, cutoff in selected:
+        candidates = build_candidate_checks(view, episode)
+        groups = dict(group_candidates_by_decision(episode, candidates))
+        if not groups:
+            continue
+        chosen = candidates if cutoff is None else groups[cutoff]
+        inputs = list(_decision_inputs(view, episode, chosen))
+        if cache is not None and (cutoff is None or len(groups) == 1):
+            hit = cache.get(stage_kind="l3", manifest_sha256=manifest_sha256,
+                            spec_version=L3_RUBRIC_VERSION, judge_model=backend.cache_model_id,
+                            prompt_sha256=prompt_sha256(), target_key=_episode_cache_key(episode["ep_uid"], inputs))
+            if hit is not None and _valid_cached_episode(hit[0], episode, chosen, inputs):
+                continue
+        decision_cache = cache if cutoff is not None or len(inputs) > 1 else None
+        for end, group, prompt, valid in inputs:
+            _, rules, _, key = _request_spec(backend, end, group, _packet_ids(groups[end]), valid,
+                                            L3_SYSTEM_PROMPT, prompt, manifest_sha256, decision_cache)
+            if key is None or _read_decision_checkpoint(cache, key, end, group, valid) is None:
+                yield len(codex_request_text(rules, prompt))
+
+
 def _judge_decision(
     backend: LLMBackend,
     *,
@@ -386,22 +468,11 @@ def _judge_decision(
     manifest_sha256: str,
     cache: SemanticCache | None,
     max_retries: int,
+    focus_source=None,
 ) -> tuple[dict, dict, bool]:
-    compact = system_prompt == L3_SYSTEM_PROMPT
-    schema = deepcopy(L3_WIRE_RESPONSE_SCHEMA if compact else L3_RESPONSE_SCHEMA)
-    schema["properties"]["checks"]["items"]["properties"]["candidate_id"]["enum"] = list(bindings)
-    if compact:
-        system_prompt = _compact_l3_prompt(row["check_id"] for row in candidates)
+    compact, system_prompt, schema, key = _request_spec(
+        backend, cutoff, candidates, bindings, valid_turns, system_prompt, user_prompt, manifest_sha256, cache)
     if cache is not None:
-        key = dict(
-            stage_kind="l3_decision",
-            manifest_sha256=manifest_sha256,
-            spec_version=L3_RUBRIC_VERSION,
-            judge_model=backend.cache_model_id,
-            prompt_sha256=prompt_sha256(system_prompt),
-            target_key=_digest([backend.backend_name, "l3_judgement", cutoff, user_prompt, schema,
-                                candidates, bindings, sorted(valid_turns)]),
-        )
         hit = _read_decision_checkpoint(cache, key, cutoff, candidates, valid_turns)
         if hit is not None:
             payload, call = hit
@@ -410,19 +481,42 @@ def _judge_decision(
     def canonical_payload(payload):
         return hydrate_l3_response(payload, candidates) if compact else payload
 
-    res = backend.complete_json(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        schema=schema,
-        schema_name="l3_judgement",
-        validator=lambda obj: validate_l3_output(canonical_payload(obj), candidates, valid_turns),
-        max_retries=max_retries,
-    )
+    brief = None
+    if compact and focus_source and getattr(backend, "focused_context", False) and max_retries >= 2:
+        view, episode, group = focus_source
+        brief = focused_packet(view, episode, cutoff, group, (candidates, user_prompt, valid_turns))
+    res = None
+    if brief is not None:
+        # One cheap attempt at most. An abstention, invalid reply, exclusion,
+        # unmet condition or failure cannot be scored from a shortened receipt.
+        try:
+            trial = backend.complete_json(system_prompt=system_prompt + _FOCUS_RULE, user_prompt=brief,
+                                          schema=schema, schema_name="l3_judgement", max_retries=1)
+            check = canonical_payload(trial.data)
+            if (not validate_l3_output(check, candidates, valid_turns) and check["checks"]
+                    and all(c["verdict"] in ("STRONG", "BASIC") for c in check["checks"])):
+                res = trial
+        except NonRetryableLLMError:
+            raise
+        except (LLMError, KeyError, ValueError, TypeError, AttributeError):
+            pass
+    restored = brief is not None and res is None
+    if res is None:
+        res = backend.complete_json(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            schema=schema,
+            schema_name="l3_judgement",
+            validator=lambda obj: validate_l3_output(canonical_payload(obj), candidates, valid_turns),
+            max_retries=max_retries - int(restored),
+        )
     payload = canonical_payload(res.data)
     if validate_l3_output(payload, candidates, valid_turns):
         raise ValueError("L3 response does not match the complete decision candidate manifest")
     call = {"cutoff": cutoff, "model": res.model, "latency_ms": res.latency_ms,
-            "attempts": res.attempts, "usage": res.usage}
+            "attempts": res.attempts + int(restored), "usage": res.usage}
+    if brief is not None:
+        call.update(focused_chars=len(brief), original_chars=len(user_prompt), restored=restored)
     if cache is not None:
         cache.put(**key, payload=payload, meta={"call": call, "checkpoint_sha256": _digest([key, payload, call])})
     return payload, call, False
@@ -531,7 +625,7 @@ def judge_decision_point(
     payload, call, cached = _judge_decision(
         backend, cutoff=cutoff, candidates=candidates, bindings=bindings, valid_turns=valid_turns,
         system_prompt=system_prompt, user_prompt=prompt, manifest_sha256=manifest_sha256,
-        cache=cache, max_retries=max_retries,
+        cache=cache, max_retries=max_retries, focus_source=(session_view, episode, group),
     )
     result = finalize_decision_judgement(episode, cutoff, _restore_packet_ids(payload["checks"], bindings),
                                          canonical_candidates=group, judge_model=call["model"], p_sha=p_sha)
@@ -586,7 +680,7 @@ def judge_episode(
             user_prompt=user_prompt,
             manifest_sha256=manifest_sha256,
             cache=decision_cache,
-            max_retries=max_retries,
+            max_retries=max_retries, focus_source=(session_view, episode, canonical_groups[cutoff]),
         )
         raw_checks.extend(_restore_packet_ids(payload["checks"], bindings))
         calls.append({**call, "cached": True} if cached else call)

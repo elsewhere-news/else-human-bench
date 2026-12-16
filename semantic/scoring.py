@@ -673,6 +673,11 @@ def render_profile_markdown(report: dict[str, Any]) -> str:
                      "仅统计 L2 实际提出且被过滤的机会。")
     if sampling_line:
         lines.append(sampling_line)
+    from .run_modes import LABELS
+    mode = (report.get("sampling") or {}).get("run_mode")
+    if mode in LABELS:
+        note = "，取样较少，单项分数波动可能较大" if mode == "light" else ""
+        lines.append(f"- {LABELS[mode]}{note}。")
     if (report.get("sampling") or {}).get("filtered_run"):
         lines.append("本次限定了评测范围。分数和覆盖只代表所选记录，达到展示门槛也不表示它们能代表全部历史。")
     lines.extend([

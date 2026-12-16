@@ -846,6 +846,7 @@
                 },
                 "total_snapshot_sessions": {"$ref": "#/definitions/nullableCount"},
                 "total_scorable_sessions": {"$ref": "#/definitions/nullableCount"},
+                "run_mode": {"type": "string", "enum": ["standard", "light", "full"]},
                 "max_sessions": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
                 "sampled_sessions": {"$ref": "#/definitions/nullableCount"},
                 "completed_sessions": {"$ref": "#/definitions/nullableCount"},

@@ -70,7 +70,7 @@ L2_SYSTEM_PROMPT = """你是 else human bench 的 L2 语义切分器（规范 v3
 
 
 def _window_prompt_sha256(system_prompt: str) -> str:
-    envelope = (f"L2:{L2_SPEC_VERSION}:{REDACTION_VERSION}:budget-window-v2:{CODEX_INPUT_CHAR_LIMIT}:"
+    envelope = (f"L2:{L2_SPEC_VERSION}:{REDACTION_VERSION}:budget-window-v3:{CODEX_INPUT_CHAR_LIMIT}:"
                 f"{ROUTINE_PREVIEW_CHARS}:{system_prompt}")
     return hashlib.sha256(envelope.encode("utf-8")).hexdigest()[:16]
 
@@ -633,6 +633,25 @@ def pack_l2_work_units(views: list[SessionView]) -> list[list[SessionView]]:
     return singles + batches
 
 
+def batch_prompts(uncached: list[SessionView], system_prompt: str = L2_SYSTEM_PROMPT) -> tuple[str, str]:
+    """Share the exact short-session envelope with the local budget preview."""
+    blocks = [
+        f"以下是 {len(uncached)} 场彼此完全独立的短会话。请严格按完全相同的 L2 规范分别为每一场输出 `episodes`，"
+        "并用原样 `session_key` 放回 `sessions[]`（严禁混用不同会话的轮号或漏掉任何一场）。"
+    ]
+    for v in uncached:
+        body = _render_window_prompt(v, v.turns)
+        blocks.append(f'=== [SESSION session_key="{v.target_key}"] ===\n{body}\n=== [/SESSION] ===')
+    user_prompt = "\n\n".join(blocks)
+
+    batch_system = (
+        system_prompt
+        + "\n\n批处理输出补充：输入包含多场独立会话（由 SESSION 边界分隔），"
+        '请输出 `{"sessions": [{"session_key": "...", "episodes": [...]}, ...]}`，确保每个 session_key 完整覆盖且互不串场。'
+    )
+    return batch_system, user_prompt
+
+
 def segment_sessions_batch(
     session_views: list[SessionView],
     backend: LLMBackend,
@@ -681,22 +700,8 @@ def segment_sessions_batch(
     if independent or len(uncached) <= 1:
         return singles(fallback=False)
 
-    expected_by_key: dict[str, list[int]] = {}
-    blocks = [
-        f"以下是 {len(uncached)} 场彼此完全独立的短会话。请严格按完全相同的 L2 规范分别为每一场输出 `episodes`，"
-        "并用原样 `session_key` 放回 `sessions[]`（严禁混用不同会话的轮号或漏掉任何一场）。"
-    ]
-    for v in uncached:
-        expected_by_key[v.target_key] = [t.turn_index for t in v.turns]
-        body = _render_window_prompt(v, v.turns)
-        blocks.append(f'=== [SESSION session_key="{v.target_key}"] ===\n{body}\n=== [/SESSION] ===')
-    user_prompt = "\n\n".join(blocks)
-
-    batch_system = (
-        system_prompt
-        + "\n\n批处理输出补充：输入包含多场独立会话（由 SESSION 边界分隔），"
-        '请输出 `{"sessions": [{"session_key": "...", "episodes": [...]}, ...]}`，确保每个 session_key 完整覆盖且互不串场。'
-    )
+    expected_by_key = {v.target_key: [t.turn_index for t in v.turns] for v in uncached}
+    batch_system, user_prompt = batch_prompts(uncached, system_prompt)
 
     try:
         res = backend.complete_json(

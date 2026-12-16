@@ -241,9 +241,13 @@ class PreflightAndShardPackingTests(unittest.TestCase):
             snap, out = Path(tmp) / "snapshot", Path(tmp) / "eval"
             _write_snapshot(snap, [_make_canonical_session("mock", str(i), [_make_turn(1, "建立登记卡")])
                                    for i in range(18)])
-            common = ["--snapshot", str(snap), "--output", str(out), "--judge-model", "mock"]
+            from tests.semantic_fixtures import confirm_fixture
             for strict in (False, True):
+                out = Path(tmp) / f"eval-{strict}"
+                common = ["--snapshot", str(snap), "--output", str(out), "--judge-model", "mock"]
                 options = ["--max-items-per-shard", "1"] if strict else []
+                confirm_fixture(snap, out, *options, host="mock")
+                options.extend(["--cache", str(Path(tmp)/"shared.sqlite")])
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(bridge_cli.main(["export-l2", *common, *options]), 0)
                 l2 = json.loads((out / "l2_manifest.json").read_text())
@@ -446,7 +450,9 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
                     sessions.extend(_make_canonical_session("mock", k, [_make_turn(1, "", metadata_only=True)])
                                     for k in ("two", "three"))
                 _write_snapshot(snap, sessions)
-                l2 = export_l2_shards(snap, out, judge_model="local", session_ids={"one"})
+                from tests.semantic_fixtures import confirm_fixture
+                state = confirm_fixture(snap, out, "--session-id", "one", host="local")
+                l2 = export_l2_shards(snap, out, judge_model="local", session_ids={"one"}, budget_state=state)
                 sh, = l2["shards"]
                 item, = json.loads(Path(sh["input_path"]).read_text())["items"]
                 _receipt(sh, {item["item_id"]: _l2_reply(item)})

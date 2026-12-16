@@ -253,6 +253,8 @@ class ReportCases(unittest.TestCase):
             for warm in (False, True):
                 args = ["--snapshot", str(snap), "--output", str(cli), "--no-batch", "--no-submission",
                         "--workers", "1", *(["--full"] if full else [])]
+                from tests.semantic_fixtures import confirm_fixture
+                confirm_fixture(snap, cli, *args[4:])
                 with patch.object(run_semantic_eval, "resolve_routed_backends", return_value=routing), \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(run_semantic_eval.main(args), 0)

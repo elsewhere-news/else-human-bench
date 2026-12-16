@@ -96,6 +96,8 @@ class TwoStageCLIContract(unittest.TestCase):
         out = self.root / directory
         args = ["--snapshot", str(self.snapshot), "--output", str(out), "--workers", str(workers),
                 "--no-submission", "--max-retries", "1", *extra]
+        from tests.semantic_fixtures import confirm_fixture
+        confirm_fixture(self.snapshot, out, "--workers", str(workers), "--max-retries", "1", *extra)
         # A snapshot-wide owner index must be shared by all per-session views.
         with patch.object(run_semantic_eval, "resolve_routed_backends", return_value=decision), \
              patch("semantic.context_builder.index_session_turns", side_effect=AssertionError("Repeated owner scan")), \
@@ -269,7 +271,14 @@ class TwoStageCLIContract(unittest.TestCase):
     def test_limit_zero_and_client_selection_are_recorded_as_filtered_runs(self):
         for key, args in (("limit-zero", ("--limit", "0")), ("client", ("--client", "fixture"))):
             with self.subTest(key=key):
-                _, report, _ = self.evaluate(key, 1, "--max-episodes", "1", *args)
+                if key == "limit-zero":
+                    with self.assertRaisesRegex(ValueError, "预检|preflight"):
+                        self.evaluate(key, 1, "--max-episodes", "1", *args)
+                    from semantic.pipeline import evaluate_snapshot
+                    report = evaluate_snapshot(self.snapshot, self.root / key, FixedTwoPassJudge(), limit=0,
+                                               max_episodes=1)["score_report"]
+                else:
+                    _, report, _ = self.evaluate(key, 1, "--max-episodes", "1", *args)
                 self.assertTrue(report["sampling"]["filtered_run"])
 
     def test_corrupt_l2_hits_are_recomputed_on_normal_cli(self):

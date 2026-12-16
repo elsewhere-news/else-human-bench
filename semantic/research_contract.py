@@ -253,6 +253,12 @@ def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tupl
                          episodes, "limit", "coverage.sampling.episodes.limit")
     elif "max_sessions" in sampling:
         raise ValueError("Unexpected field at coverage.sampling.max_sessions")
+    if "run_mode" in sampling:
+        from .run_modes import matches_mode
+        if sampling_design_version != 7 or not matches_mode(
+            sampling["run_mode"], sampling["max_sessions"], sampling["sampled_sessions"], unit, episodes["limit"]
+        ):
+            raise ValueError("Inconsistent mode at coverage.sampling.run_mode")
     _ordered(tuple(episodes[name] for name in
                    ("completed_episodes", "selected_episodes", "eligible_episodes")), "L3 sampling")
     _ordered((episodes["selected_episodes"], episodes.get("limit")), "coverage.sampling.episodes.limit")

@@ -1120,6 +1120,7 @@ def _research_coverage(report: dict) -> dict:
             "policy": sampling_policy if sampling_policy in ("full_scorable", "stratified", "stratified_sessions") else None,
             **_pick(sampling, "total_snapshot_sessions", "total_scorable_sessions", "sampled_sessions"),
             **({"max_sessions": sampling["max_sessions"]} if balanced and "max_sessions" in sampling else {}),
+            **({"run_mode": sampling["run_mode"]} if balanced and "run_mode" in sampling else {}),
             "completed_sessions": coverage.get("sessions_evaluated"),
             "weighted": bool(report["composite"].get("horvitz_thompson_weighted")),
             "filtered_run": bool(sampling.get("filtered_run")),
@@ -1180,6 +1181,8 @@ def build_research_submission(
     """Build an official v3 package with counts and no date or client slices."""
     from .research_contract import validate_research_submission
 
+    if (score_report.get("routing") or {}).get("focused_context"):
+        raise ValueError("Experimental focused context reports stay local.")
     raw = _require_research_telemetry(raw_telemetry)
     composite = score_report["composite"]
     weighted = bool(composite.get("horvitz_thompson_weighted"))

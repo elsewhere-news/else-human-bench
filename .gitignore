@@ -17,3 +17,8 @@ anonymous_submission.json
 report_review_prompt.json
 report_review_reply.json
 else-human-bench*report.html
+run_budget.json
+run_usage.json
+budget_update.json
+.budget.lock
+.execution.lock

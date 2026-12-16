@@ -40,4 +40,5 @@ jobs:
           tests.test_local_sources tests.test_windows_cloud tests.test_discovery tests.test_coverage_gaps
           tests.test_cli tests.test_l1_only_cli tests.test_l1_trial_kit tests.test_trial_kit
           tests.test_claude_chat tests.test_desktop_sources tests.test_legacy_credential_audit
-          tests.test_report_delivery
+          tests.test_report_delivery tests.test_run_budget tests.test_focused_context
+          tests.test_two_stage_pipeline tests.test_codex_judge_profile
