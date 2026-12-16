@@ -1,7 +1,7 @@
-"""Design 7. Fixed-size draws with exact probabilities for both stages.
+"""Design 8. Fixed-size draws with exact probabilities for both stages.
 
-These functions take only structural session fields and pre-judgement candidate
-labels. Probabilities stay rational until the scoring boundary. In particular,
+These functions take only structural session fields, pre-judgement candidate
+labels and masked request lengths. Probabilities stay rational until the scoring boundary. In particular,
 a point carrying three checks is one draw, with one conditional probability.
 """
 from __future__ import annotations
@@ -19,7 +19,9 @@ MAX_SESSIONS = 260
 MAX_DECISIONS = 555
 COMBINED_LIMIT = 695
 LARGE_SESSION_MULTIPLE = 6
-DEPTH_PRIORITIES = {"1-2": 1, "3-6": 2, "7-20": 2, "21+": 2}
+# Integer units for 1:1.5:1.5:1.5 in Standard and 1:2:2:2 in Light.
+DEPTH_PRIORITIES = {"1-2": 2, "3-6": 3, "7-20": 3, "21+": 3}
+LIGHT_DEPTH_PRIORITIES = {"1-2": 1, "3-6": 2, "7-20": 2, "21+": 2}
 
 
 def budgets(readable: int) -> tuple[int, int]:
@@ -177,7 +179,7 @@ def _quotas(sizes, probabilities, salt):
     return quotas
 
 
-def select_sessions(frame, seed, limit, *, inclusion=None):
+def select_sessions(frame, seed, limit, *, inclusion=None, light=False):
     """Sample readable sessions across month, client and depth. No L2 input."""
     _validate_limit(limit)
     if limit is None or len(frame) <= limit:
@@ -197,7 +199,8 @@ def select_sessions(frame, seed, limit, *, inclusion=None):
         else:
             cells[s.month, s.client, s.depth].append(s.key)
     sizes = {k: len(ids) for k, ids in cells.items()}
-    priority = {k: DEPTH_PRIORITIES[k[2]] for k in cells}
+    depth = LIGHT_DEPTH_PRIORITIES if light else DEPTH_PRIORITIES
+    priority = {k: depth[k[2]] for k in cells}
     p = _probabilities(sizes, priority, limit - len(result))
     if inclusion is not None:
         inclusion.update(result)
@@ -212,30 +215,51 @@ def select_sessions(frame, seed, limit, *, inclusion=None):
     return result
 
 
-def _point_mass(sizes, inverse):
-    """Combine all distinct labels. Count carriers using inverse first-stage weights."""
+def length_band(chars: int) -> int:
+    """Six bands fixed before seeing any grades, starting at 0, 14k, 42k, 98k, 210k, 434k."""
+    if type(chars) is not int or chars < 0:
+        raise ValueError("Invalid decision input length")
+    return min(5, (1 + chars // 14_000).bit_length() - 1)
+
+
+def with_length_bands(blocks, input_lengths):
+    """Keep the exact stratification keys used for the frozen design-8 validation."""
+    result = []
+    for block in blocks:
+        groups = defaultdict(list)
+        for uid in block.points:
+            groups[length_band(input_lengths[uid])].append(uid)
+        for band, ids in groups.items():
+            result.append(Block(block.questions, (*block.actions, f"fee-{band}"), tuple(ids)))
+    return result
+
+
+def _point_mass(sizes, inverse, *, light=False):
+    """Use the sum of all distinct question weights and a bounded length discount."""
     counts = Counter()
     for key, n in sizes.items():
         for q in key[0]:
             counts[q] += n * inverse[key]
     active = Counter(CHECKS[q]["dimension"] for q in counts)
-    denominators = {q: n * active[CHECKS[q]["dimension"]] for q, n in counts.items()}
+    unit = min(inverse.values())
+    power, conditional = (0.95, 1.25) if light else (1.0, 1.5)
+    importance = {
+        q: ((conditional if CHECKS[q]["conditional"] else 1.0)
+            * (n / unit) ** -power * active[CHECKS[q]["dimension"]] ** -1)
+        for q, n in counts.items()
+    }
+    # Round only the design priorities. Allocation, sampling and inverse weighting
+    # use the actual rational inclusion probabilities computed from those integers.
+    out = {}
+    for key in sizes:
+        actions = key[1] if len(key) > 1 else ()
+        band = int(actions[-1][4:]) if actions and actions[-1].startswith("fee-") else 0
+        mass = sum(importance[q] for q in key[0]) * (inverse[key] / unit) * 2 ** (-0.3 * band)
+        out[key] = max(1, round(mass * 2 ** 46))
+    return out
 
-    # Work in common integer units. The factor 2 on squared importance is
-    # a planning allowance for conditional questions that might not trigger.
-    # Only this priority is approximated (48 fractional bits), never the
-    # probability with which we actually sample.
-    scale = math.lcm(*denominators.values())
-    contribution = {q: (scale // d) ** 2 * (2 if CHECKS[q]["conditional"] else 1)
-                    for q, d in denominators.items()}
-    value = {}
-    for questions, *_ in sizes:
-        if questions not in value:
-            value[questions] = math.isqrt(sum(contribution[q] for q in questions) << 96)
-    return {key: inverse[key] * value[key[0]] for key in sizes}
 
-
-def select_points(frame, selected, blocks, seed, limit, *, strata=None):
+def select_points(frame, selected, blocks, seed, limit, *, strata=None, light=False):
     """Return conditional probabilities of selected points, using only drawn sessions."""
     _validate_limit(limit)
     cells = defaultdict(list)
@@ -266,7 +290,7 @@ def select_points(frame, selected, blocks, seed, limit, *, strata=None):
     if full:
         p, quotas = dict.fromkeys(sizes, Fraction(1)), sizes
     else:
-        p = _probabilities(sizes, _point_mass(sizes, inverse), limit)
+        p = _probabilities(sizes, _point_mass(sizes, inverse, light=light), limit)
         quotas = _quotas(sizes, p, ("decision", str(seed)))
     if strata is not None:
         for key in sorted(cells):

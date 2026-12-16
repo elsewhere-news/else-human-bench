@@ -73,18 +73,24 @@ python3 -B scripts/submit_anonymous.py --file "$EVAL_DIR/anonymous_submission.js
 
 已有抽样口径标记的报告通过 `submission_meta.bench_versions.sampling_design_version` 回传该标记。旧报告缺少标记时省略该字段，按未知口径统计。
 
-抽样口径 v4 至 v7 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录本次抽样上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。
+抽样口径 v4 至 v8 在 `capability_profile.coverage.sampling.episodes.unit` 标明 L3 的计数单位。`decision_point` 表示决策点，`work_arc` 表示工作弧。同一份包中，`episodes` 的四个计数、各维度的可评和抽中计数，以及 `execution` 的 L3 应评、完成和失败计数均使用该单位。`episodes.limit` 记录本次抽样上限，旧报告未记录时省略。版本 1–3 和未记版本的无单位历史包照常接收。
 
-抽样口径 v7 对应 L2 和 L3 规则 3.2、计分 4.1。两端在 `capability_profile.coverage.sampling` 下核对以下字段。
+抽样口径 v7 和 v8 均对应 L2 和 L3 规则 3.2、计分 4.1。两端在 `capability_profile.coverage.sampling` 下核对以下字段。
 
 | 阶段 | 本次上限 | 可选总量 | 抽中数 | 完成数 |
 |---|---|---|---|---|
 | L2 | `max_sessions` | `total_scorable_sessions` | `sampled_sessions` | `completed_sessions` |
 | L3 | `episodes.limit` | `episodes.eligible_episodes` | `episodes.selected_episodes` | `episodes.completed_episodes` |
 
-v7 必须带上两项上限和两项抽中数。上限为正整数，未设限时显式写 `null`。可选总量已知时，抽中数等于该总量与上限中的较小值。无上限时全选。失败影响完成数，仍保留原抽中数。默认有 200 场可读会话时，写入 L2 上限 260、抽中 200，L3 上限 495。即使可评点只有 300 个，L3 上限仍保留 495，另报抽中 300 个。手动设定上限时按实际配置回传。`--full` 使用工作弧和两项空上限。
+v7 和 v8 必须带上两项上限和两项抽中数。上限为正整数，未设限时显式写 `null`。可选总量已知时，抽中数等于该总量与上限中的较小值。无上限时全选。失败影响完成数，仍保留原抽中数。默认有 200 场可读会话时，写入 L2 上限 260、抽中 200，L3 上限 495。即使可评点只有 300 个，L3 上限仍保留 495，另报抽中 300 个。手动设定上限时按实际配置回传。`--full` 使用工作弧和两项空上限。
 
-`max_sessions` 仅适用于 v7。旧包不补写上限，不根据已完成场次猜测曾经的限额。会话线索、分组清单、随机种子、单场权重占比和评测用量都不加入匿名包。
+v7 和 v8 均允许在 `sampling` 下标记 `run_mode`。标准 `standard` 使用默认两层预算和决策点单位。轻量 `light` 在 v8 要求 170 场、300 个决策点，v7 的历史实验配置为 100 场、100 点。全量 `full` 需两项上限均为 `null`，单位为工作弧。自定义上限仅在本机报告里标注，匿名包省略模式。预算估算、订阅匹配码、窗口读数和评测实际扣额均不回传。
+
+群体统计 v3 纳入 v7 和 v8 的标准、全量，以及 v8 轻量的综合分。每个安装每档取最新报告，再从有有效综合分的报告中依次优先取全量、标准、轻量。没有安装标识时逐份计入。保留零分，缺失不补零。满 10 份后显示图表。五维和逐题图只计标准、全量各项实际有分或有判定的报告，逐项列明份数。限定范围的分数不与整段历史的用量或天数配对。两张散点图分别取整和排序，每个点保留模式、综合分和对应的横轴值，均无标识符。
+
+只有 v7 允许根据单位和两项上限识别未标记的标准或全量。v8 未标记的自定义报告可以按授权回传并领取海报，只计入接收总数，不参与群体图表。
+
+`max_sessions` 适用于 v7 和 v8。旧包不补写上限，不根据已完成场次猜测曾经的限额。会话线索、分组清单、随机种子、单场权重占比和评测用量都不加入匿名包。
 
 客户端与接收端逐项核对 `coverage.execution` 和 `coverage.sampling`。L2 以 `sampling.sampled_sessions` 对应应评数、`completed_sessions` 对应完成数。L3 使用 `sampling.episodes.selected_episodes` 和 `completed_episodes`。两处都有观测值时必须一致。执行侧缺少计数时使用对应的抽样计数，有应评数和完成数即可复算失败数与失败率。任一阶段失败率严格超过 30% 时不出综合分，即使 `execution` 为空对象。覆盖计数、抽样单位、上限或失败率冲突会被接收端拒收，内部诊断码为 `invalid_coverage`。
 

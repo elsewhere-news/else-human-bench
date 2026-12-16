@@ -46,16 +46,18 @@ class Replay:
         if (sum(map(len, self.keys.values())) != len(frame.points)
                 or {uid for ids in self.keys.values() for uid in ids} != frame.points.keys()):
             raise InvalidCensus("Incomplete or duplicated point inventory")
+        lengths = frame.input_lengths if frame.input_lengths is not None else dict.fromkeys(frame.points, 0)
+        self.blocks = {sid: candidate.with_length_bands(groups, lengths) for sid, groups in self.blocks.items()}
         self.gaps = compute_snapshot_gap_stats(frame.sessions)
         self.limits = candidate.budgets(len(self.population))
         full, _, _ = self.sample("census", None, None)
         if _scores(full) != frame.baseline:
             raise InvalidCensus("Candidate census does not match the frozen scores")
 
-    def sample(self, seed, sessions, points):
+    def sample(self, seed, sessions, points, *, light=False):
         """Independent replay of the original candidate for sampler parity tests."""
-        p1 = candidate.select_sessions(self.population, seed, sessions)
-        p2 = candidate.select_points(self.population, p1, self.blocks, seed, points)
+        p1 = candidate.select_sessions(self.population, seed, sessions, light=light)
+        p2 = candidate.select_points(self.population, p1, self.blocks, seed, points, light=light)
         # Only after both draws can results be read. A whole decision enters
         # with every one of its verdicts, exclusions and untriggered checks.
         weights, records, grades = {}, [], []

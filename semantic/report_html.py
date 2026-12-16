@@ -89,6 +89,11 @@ def _head(d, rep, title, reviews):
            f'<em>{score:.1f}</em> / 100')
     intro = ("五维均有得分" if comp["graduation_status"] == "graduated" else
              "样本进度折算综合分" if score is not None else "综合分暂缺")
+    from .run_modes import LABELS
+    mode = (rep.get("sampling") or {}).get("run_mode")
+    label = LABELS.get(mode)
+    if label:
+        intro = label + " · " + intro
     dates = ' — '.join(t.replace('-', '.') for t in (d["start"], d["end"]) if t)
     rows = []
     for key, v in d["dims"].items():
@@ -105,6 +110,10 @@ def _head(d, rep, title, reviews):
     links.append(('method', '评测说明'))
     menu = "".join(f'<a href="#{k}">{v}</a>' for k, v in links)
     notices = []
+    if mode == "light":
+        notices.append("轻量评测优先估计总分，五维与单题结果仅供参考。样本不足也会影响总分。")
+    elif mode == "custom":
+        notices.append("本次使用自定义抽样，结果不进入官网的群体图表。")
     if cov["filtered"]:
         notices.append("分数只代表选定范围。使用记录和配色取自整个观察期。")
     if score is None:
@@ -255,7 +264,7 @@ def _moments(d, reviews):
             f'<div class="pick" role="group" aria-label="选择失分案例">{"".join(tabs)}</div></div>{"".join(body)}</section>')
 
 
-def _method(d, report, reviews):
+def _method(d, report, reviews, totals=None):
     cov, comp = d["coverage"], report["composite"]
     route = report.get("routing") or {}
     scoring = d["scoringVersion"]
@@ -280,6 +289,15 @@ def _method(d, report, reviews):
         cost = (f'<p class="minor">校准、切分和判分共尝试 {_number(usage.get("attempts"))} 次，'
                 f'其中 {_number(got)} 次有用量回执，已知小计为 {_number(tokens)} Token。'
                 '这项统计不含报告撰写，无法换算订阅余额。</p>')
+    if totals:
+        row = totals["combined"]
+        attempts = _number(row["attempts"])
+        got = _number(row["observations"]["total_tokens"])
+        count = _number(row["observed_tokens"]["total_tokens"])
+        note = "有中断或未能保存用量的情况。" if totals.get("meter_incomplete") else ""
+        cost = (f'<p class="minor">评测和补跑累计 {attempts} 次请求，其中 {got} 次有用量回执，'
+                f'已知小计为 {count} Token。{note}含已记录的校准和报告分析，不含本机扫描。'
+                '这项统计无法直接换算订阅余额。</p>')
     measured = (f'综合分 {d["score"]:.2f}。' if d["score"] is not None else
                 "综合分暂缺。" + escape(graduation_description(comp)))
     evidence = ""
@@ -373,7 +391,7 @@ def render_html(data: dict, *, title: str = "个人 AI 协作报告") -> str:
         reviews.append({**case, **extra})
     nav = _link("elsewhere-b2.svg", "publisher", "elsewhere")
     page = (_head(d, report, title, reviews) + render_activity(d) + _dimensions(d, report, reviews)
-            + _moments(d, reviews) + _method(d, report, reviews))
+            + _moments(d, reviews) + _method(d, report, reviews, data.get("run_totals")))
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>

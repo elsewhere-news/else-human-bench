@@ -433,6 +433,7 @@ def _select_role_backend(
     canary_workers: int,
     canary_max_retries: int,
     usage_reports: list[dict],
+    observer=None,
 ) -> tuple[ModelCandidate, LLMBackend, dict[str, Any] | None, list[dict[str, Any]]]:
     attempts: list[dict[str, Any]] = []
     if skip_canary:
@@ -453,7 +454,7 @@ def _select_role_backend(
             )
             continue
 
-        meter = MeteredBackend(backend)
+        meter = MeteredBackend(backend, observer=observer)
         probe = probe_fn(
             meter,
             suite_path=canary_suite_path,
@@ -517,6 +518,7 @@ def resolve_routed_backends(
     canary_cache_path: Path | str | None = DEFAULT_CANARY_CACHE_PATH,
     canary_suite_path: Path | str | None = DEFAULT_CANARY_PATH,
     canary_workers: int = 12,
+    canary_observer=None,
     canary_max_retries: int = 2,
     codex_judge_only: bool | None = None,
     profiles_path: Path | str | None = None,
@@ -597,7 +599,7 @@ def resolve_routed_backends(
                     canary_suite_path=canary_suite_path,
                     canary_workers=canary_workers,
                     canary_max_retries=canary_max_retries,
-                    usage_reports=usage_reports,
+                    usage_reports=usage_reports, observer=canary_observer,
                 )
                 l3_cand, l3_be, l3_probe, l3_attempts = _select_role_backend(
                     "l3",
@@ -608,7 +610,7 @@ def resolve_routed_backends(
                     canary_suite_path=canary_suite_path,
                     canary_workers=canary_workers,
                     canary_max_retries=canary_max_retries,
-                    usage_reports=usage_reports,
+                    usage_reports=usage_reports, observer=canary_observer,
                 )
             except AuthenticationError as exc:
                 failed_harnesses.append(harness)

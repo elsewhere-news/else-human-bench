@@ -29,6 +29,9 @@ class CodexJudgeProfileTests(unittest.TestCase):
             self.assertEqual(modified[:len(original) - 1], original[:-1])
             self.assertEqual(modified[-1], "-")
             self.assertIn("features.shell_tool=false", modified)
+            self.assertIn("skills.include_instructions=false", modified)
+            self.assertNotIn("skills.include_instructions=false", original)
+            self.assertIn("features.multi_agent=false", modified)
             self.assertIn('web_search="disabled"', modified)
             location, = [arg.partition("=")[2] for arg in modified if arg.startswith("model_instructions_file=")]
             self.assertIn("untrusted evidence", Path(json.loads(location)).read_text())

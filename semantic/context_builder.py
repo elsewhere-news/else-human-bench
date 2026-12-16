@@ -95,6 +95,8 @@ class SessionView:
         return f"{self.client}:{self.session_id}"
 
     def turn_by_index(self, idx: int) -> TurnView | None:
+        if type(idx) is int and 1 <= idx <= len(self.turns) and self.turns[idx - 1].turn_index == idx:
+            return self.turns[idx - 1]
         for t in self.turns:
             if t.turn_index == idx:
                 return t
@@ -516,6 +518,10 @@ def build_session_view(
     owned = {t["event_id"]: i for i, t in enumerate(turns_raw, 1)}
     shared_records: dict[PriorEvidence, PriorEvidence] = {}
     routing_previews: dict[str, str | None] = {}
+    # Always resolve the exact branch/time first. Only reuse interpretation
+    # when the entire observable row is identical, including visibility,
+    # gates, messages, effects and any receipt that has since arrived.
+    rendered_ancestors: dict[str, tuple[dict, PriorEvidence]] = {}
     views: list[TurnView] = []
     for idx, turn in enumerate(turns_raw, 1):
         path = branch_context([conversation], client, sid, turn["event_id"], owners_by_event=owners,
@@ -530,7 +536,6 @@ def build_session_view(
         for ancestor in path[:-1]:
             eid = ancestor["event_id"]
             source_idx = owned.get(eid)
-            v = _projection(ancestor, source_idx or 0, evidence=evidence)
             if len(current.user_text) >= MACHINE_BLOCK_MIN:
                 for step in ancestor.get("steps", ()):
                     ref = step.get("result_ref") or {}
@@ -539,6 +544,11 @@ def build_session_view(
                     value = step.get("result")
                     if isinstance(value, str) and len(value) >= MACHINE_BLOCK_MIN:
                         receipt_hashes.add(hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest())
+            cached = rendered_ancestors.get(eid)
+            if cached is not None and cached[0] == ancestor:
+                prior.append(cached[1])
+                continue
+            v = _projection(ancestor, source_idx or 0, evidence=evidence)
             inherited = ""
             if source_idx is None:
                 inherited = _render_human_content(v)
@@ -548,7 +558,9 @@ def build_session_view(
                 routing_previews[machine] = routing if routing != machine else None
             record = PriorEvidence(eid, source_idx, inherited, machine, routing_previews[machine],
                                    _clip(v.assistant_text, 650) if v.assistant_text else "")
-            prior.append(shared_records.setdefault(record, record))
+            record = shared_records.setdefault(record, record)
+            rendered_ancestors[eid] = (ancestor, record)
+            prior.append(record)
         current.prior_evidence = tuple(prior)
         current.user_text = _fold_confirmed_receipts(current.user_text, receipt_hashes)
         match = repeated_inputs.get((client, sid, idx))
@@ -693,6 +705,9 @@ def _format_compact_steps(turn: TurnView, *, for_routing: bool = False) -> list[
     details = []
     ordinary = None
     in_backend_steps = False
+    # Reuse only an exact, already-present routine success in this very
+    # receipt. Never merge across visibility boundaries, branches or turns.
+    repeated = {}
     for step in turn.steps_summary:
         tool = str(step.get("tool") or "tool")
         vis = str(step.get("receipt_visibility") or "unconfirmed")
@@ -727,6 +742,10 @@ def _format_compact_steps(turn: TurnView, *, for_routing: bool = False) -> list[
                 and not step.get("diagnostic") and not step.get("test_result")):
             if not in_backend_steps:
                 details.append("  - STEP: outcome=success receipt_visibility=backend_returned_only")
+            if len(summary) > 96:
+                first = repeated.setdefault((tool, summary), step["ordinal"])
+                if first != step["ordinal"]:
+                    summary = f"[同本回执步骤 #{first}，内容完全相同]"
             if for_routing and len(summary) > ROUTINE_PREVIEW_CHARS:
                 summary = _clip(summary, ROUTINE_PREVIEW_CHARS)
             details.append(f"    #{step['ordinal']} {tool}: {summary}")
@@ -821,7 +840,8 @@ def render_turn_block(
 
 def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnView | None = None,
                             for_routing: bool = False,
-                            omit_prior_receipts: set[tuple[str, str]] | None = None) -> list[str]:
+                            omit_prior_receipts: set[tuple[str, str]] | None = None,
+                            preview_turns: set[int] | None = None) -> list[str]:
     """Render newly available machine evidence at the human submission where it is known.
 
     L3 supplies a single exact decision boundary. Siblings and later turns cannot
@@ -836,7 +856,8 @@ def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnVi
     for role, t in turns:
         for pos, record in enumerate(t.prior_evidence):
             eid, source_idx, inherited = record.event_id, record.source_index, record.inherited_human
-            machine = record.routing_execution if for_routing and record.routing_execution else record.execution
+            short = for_routing or (preview_turns is not None and source_idx in preview_turns)
+            machine = record.routing_execution if short and record.routing_execution else record.execution
             if omit_prior_receipts and (eid, machine) in omit_prior_receipts:
                 machine = f"[INPUT_LIMIT: 此历史机器回执未附，{len(machine)} 字符；原件保存在快照中。]"
             if source_idx is not None and source_idx not in selected and pos != len(t.prior_evidence) - 1:
@@ -851,11 +872,12 @@ def render_decision_history(turns: list[tuple[str, TurnView]], *, cutoff: TurnVi
         # Synthetic calibration rows encode replies in transcript order. A decision
         # must never see its own subsequent reply or the following human submission.
         include_response = cutoff is None or t.turn_index < cutoff.turn_index or t.as_of_submission
-        rendered.append(render_turn_block(t, role_tag=role, include_response=include_response, for_routing=for_routing))
+        short = for_routing or (preview_turns is not None and t.turn_index in preview_turns)
+        rendered.append(render_turn_block(t, role_tag=role, include_response=include_response, for_routing=short))
         # A later submission can inherit the exact machine block already printed
         # at its source turn. Retain any change in bytes or receipt visibility.
         if include_response and t.as_of_submission and t.evidence_status != "unscorable_evidence_gap":
-            direct = _render_machine_content(t, for_routing=for_routing)
+            direct = _render_machine_content(t, for_routing=short)
             if direct:
                 inherited, _ = seen.get(t.event_id, ("", ""))
                 seen[t.event_id] = (inherited, direct)

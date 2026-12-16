@@ -154,7 +154,7 @@ class ResearchExportTests(unittest.TestCase):
                 self.assertNotIn(field, sampling)
                 self.assertNotIn("unit", sampling["episodes"])
                 self.assertNotIn("limit", sampling["episodes"])
-        for version in (True, 8):
+        for version in (True, 9):
             with self.subTest(invalid_version=version):
                 invalid = aggregate_scores([], [], sampling_meta={field: version})
                 with self.assertRaisesRegex(ValueError, "sampling_design_version"):

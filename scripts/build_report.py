@@ -19,6 +19,7 @@ from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_text
 from pipeline.validate import agent_labels
+from semantic import budget, run_usage
 from semantic.submission import load_bound_snapshot
 from semantic.pipeline import _atomic_write_text
 from semantic.report_cases import project_evidence, select_cases
@@ -306,11 +307,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.review_backend or args.export_review:
         from pipeline.snapshot_policy import require_current
         require_current(args.snapshot)
+        state = budget.require_active(args.eval_dir, snapshot=args.snapshot, backend=args.review_backend or budget.GUI)
     data = _compute_breakdowns(args.eval_dir, args.snapshot)
     html_out = args.html_out or (args.eval_dir / "else-human-bench-2026-report.html")
     cases, report = data["cases"], data["report"]
-    data["reviews"] = review_cases(cases, report, args.eval_dir, backend=args.review_backend,
-                                    host_review=args.host_review)
+    if args.review_backend:
+        with run_usage.recording(args.eval_dir, state, report=True) as meter:
+            data["reviews"] = review_cases(cases, report, args.eval_dir, backend=args.review_backend, meter=meter)
+    else:
+        data["reviews"] = review_cases(cases, report, args.eval_dir, host_review=args.host_review)
+    saved = budget.read(args.eval_dir, required=False)
+    if saved and saved["choice"] not in (None, budget.STOP):
+        totals = run_usage.load(args.eval_dir, saved)
+        if totals:
+            data["run_totals"] = totals
     _atomic_write_text(html_out, render_html(data, title=args.title))
     if args.export_review:
         path = export_host_review(cases, report, args.eval_dir)

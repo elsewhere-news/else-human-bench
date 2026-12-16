@@ -173,6 +173,7 @@ class _ClaudeReviewer(llm_client.ClaudeCLIBackend):
             raise ValueError("Unexpected model routing")
         return llm_client.LLMCallResult(data=_read_json_object(envelope["result"].encode()),
                                         backend=self.backend_name, model=self.model,
+                                        usage=envelope.get("usage") or {},
                                         latency_ms=round((time.monotonic() - started) * 1000))
 
 
@@ -233,7 +234,7 @@ def export_host_review(cases, report, eval_dir) -> Path | None:
         return None
 
 
-def review_cases(cases, report, eval_dir, *, backend=None, host_review=None) -> dict[str, dict[str, str]]:
+def review_cases(cases, report, eval_dir, *, backend=None, host_review=None, meter=None) -> dict[str, dict[str, str]]:
     """Without an explicit backend or host receipt, only reuse a verified local result."""
     try:
         folder = local.artifact(eval_dir)
@@ -266,7 +267,8 @@ def review_cases(cases, report, eval_dir, *, backend=None, host_review=None) -> 
                     backend, find_binary=lambda _: worker.binary, strict=True,
                     run=worker.run if isinstance(worker, _ClaudeReviewer) else None):
                 return {}
-            response = worker.complete_json(system_prompt=_SYSTEM, user_prompt=_prompt(evidence, binding),
+            client = llm_client.MeteredBackend(worker, observer=meter.observer("report")) if meter else worker
+            response = client.complete_json(system_prompt=_SYSTEM, user_prompt=_prompt(evidence, binding),
                                             schema=_schema(evidence, binding), schema_name="report_review",
                                             max_retries=1)
             actual_model = response.model.removeprefix(backend + ":").partition(":effort=")[0]

@@ -241,18 +241,25 @@ def _coverage_gates(coverage: dict, sampling_design_version: int | None) -> tupl
                    ("completed_sessions", "sampled_sessions", "total_scorable_sessions")), "L2 sampling")
     episodes = sampling["episodes"]
     unit = episodes.get("unit")
-    typed = sampling_design_version in (4, 5, 6, 7)
+    typed = sampling_design_version in (4, 5, 6, 7, 8)
     if unit is None and (typed or "limit" in episodes):
         raise ValueError("Missing required field at coverage.sampling.episodes.unit")
     if unit == "decision_point" and not typed:
         raise ValueError("Decision points require sampling design v4 or later at coverage.sampling.episodes.unit")
-    if sampling_design_version == 7:
+    if sampling_design_version in (7, 8):
         _check_selection(sampling["sampled_sessions"], sampling["total_scorable_sessions"],
                          sampling, "max_sessions", "coverage.sampling.max_sessions")
         _check_selection(episodes["selected_episodes"], episodes["eligible_episodes"],
                          episodes, "limit", "coverage.sampling.episodes.limit")
     elif "max_sessions" in sampling:
         raise ValueError("Unexpected field at coverage.sampling.max_sessions")
+    if "run_mode" in sampling:
+        from .run_modes import matches_mode
+        if sampling_design_version not in (7, 8) or not matches_mode(
+            sampling["run_mode"], sampling["max_sessions"], sampling["sampled_sessions"], unit, episodes["limit"],
+            version=sampling_design_version,
+        ):
+            raise ValueError("Inconsistent mode at coverage.sampling.run_mode")
     _ordered(tuple(episodes[name] for name in
                    ("completed_episodes", "selected_episodes", "eligible_episodes")), "L3 sampling")
     _ordered((episodes["selected_episodes"], episodes.get("limit")), "coverage.sampling.episodes.limit")
@@ -273,8 +280,8 @@ def validate_research_submission(payload: Any) -> None:
     profile = payload["capability_profile"]
     versions = payload["submission_meta"]["bench_versions"]
     split = versions["l3_rubric_version"] == "3.2"
-    if versions.get("sampling_design_version") == 7 and not split:
-        raise ValueError("Sampling design v7 requires rubric 3.2 at submission_meta.bench_versions.l3_rubric_version")
+    if versions.get("sampling_design_version") in (7, 8) and not split:
+        raise ValueError("Sampling designs v7 and v8 require rubric 3.2 at submission_meta.bench_versions.l3_rubric_version")
     fixed_denominator = versions["scoring_version"] in ("4.0", "4.1")
     if split and versions["scoring_version"] != "4.1":
         raise ValueError("Inconsistent value at submission_meta.bench_versions.scoring_version")

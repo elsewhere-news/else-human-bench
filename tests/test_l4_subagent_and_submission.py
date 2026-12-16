@@ -241,9 +241,13 @@ class PreflightAndShardPackingTests(unittest.TestCase):
             snap, out = Path(tmp) / "snapshot", Path(tmp) / "eval"
             _write_snapshot(snap, [_make_canonical_session("mock", str(i), [_make_turn(1, "建立登记卡")])
                                    for i in range(18)])
-            common = ["--snapshot", str(snap), "--output", str(out), "--judge-model", "mock"]
+            from tests.semantic_fixtures import confirm_fixture
             for strict in (False, True):
+                out = Path(tmp) / f"eval-{strict}"
+                common = ["--snapshot", str(snap), "--output", str(out), "--judge-model", "mock"]
                 options = ["--max-items-per-shard", "1"] if strict else []
+                confirm_fixture(snap, out, *options, host="mock")
+                options.extend(["--cache", str(Path(tmp)/"shared.sqlite")])
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(bridge_cli.main(["export-l2", *common, *options]), 0)
                 l2 = json.loads((out / "l2_manifest.json").read_text())
@@ -399,12 +403,12 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(report["composite"]["graduation_status"], "execution_degraded_unscored")
             self.assertIsNone(report["composite"]["final_score_pct"])
             self.assertFalse(report["sampling"]["filtered_run"])
-            self.assertEqual(report["sampling"]["sampling_design_version"], 7)
+            self.assertEqual(report["sampling"]["sampling_design_version"], 8)
             self.assertEqual(report["sampling"]["episodes"]["unit"], "decision_point")
             self.assertEqual(report["sampling"]["episodes"]["max_decisions"], 555)
             package = json.loads((out / "anonymous_submission.json").read_text())
             exported_coverage = package["capability_profile"]["coverage"]
-            self.assertEqual(package["submission_meta"]["bench_versions"]["sampling_design_version"], 7)
+            self.assertEqual(package["submission_meta"]["bench_versions"]["sampling_design_version"], 8)
             self.assertNotIn("sampling_design_version", exported_coverage["sampling"])
             self.assertEqual(exported_coverage["execution"], coverage)
             self.assertEqual(exported_coverage["execution_status"], "partial")
@@ -446,7 +450,9 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
                     sessions.extend(_make_canonical_session("mock", k, [_make_turn(1, "", metadata_only=True)])
                                     for k in ("two", "three"))
                 _write_snapshot(snap, sessions)
-                l2 = export_l2_shards(snap, out, judge_model="local", session_ids={"one"})
+                from tests.semantic_fixtures import confirm_fixture
+                state = confirm_fixture(snap, out, "--session-id", "one", host="local")
+                l2 = export_l2_shards(snap, out, judge_model="local", session_ids={"one"}, budget_state=state)
                 sh, = l2["shards"]
                 item, = json.loads(Path(sh["input_path"]).read_text())["items"]
                 _receipt(sh, {item["item_id"]: _l2_reply(item)})
@@ -570,7 +576,7 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(first["sampling_meta"]["episodes"]["eligible_episodes"], 2)
             self.assertEqual(first["sampling_meta"]["episodes"]["selected_episodes"], 1)
             unit_id, = repeated["episode_weights"]
-            p_framing = 3**.5 / (3**.5 + 2)
+            p_framing = 5 / 9
             expected = p_framing if unit_id.endswith("/1") else 1 - p_framing
             self.assertAlmostEqual(repeated["episode_weights"][unit_id], 1 / expected)
             sh, = repeated["shards"]
@@ -591,6 +597,47 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             self.assertEqual(record["ep_uid"], unit_id)
             self.assertAlmostEqual(record["inclusion_weight"], 1 / expected)
             self.assertAlmostEqual(record["conditional_inclusion_probability"], expected)
+
+    def test_gui_input_limit_blocks_only_that_selected_unit_without_retry(self):
+        from semantic import subagent_bridge as bridge
+        from semantic.l3_judge import L3InputTooLarge
+        with tempfile.TemporaryDirectory() as tmp:
+            snap, out = Path(tmp) / "snap", Path(tmp) / "eval"
+            _write_snapshot(snap, [_make_canonical_session("mock", "case", [
+                _make_turn(1, "请起草牌面", "稍后核验。"), _make_turn(2, "看到破损后暂停。", "下单失败")])])
+            l2 = export_l2_shards(snap, out, judge_model="local")
+            sh, = l2["shards"]
+            item, = json.loads(Path(sh["input_path"]).read_text())["items"]
+            response = _l2_reply(item)
+            ep, = response["episodes"]
+            ep["events"].append({"event_type": "decision_fork", "target": "校样",
+                                 "turn_indices": [2], "evidence_note": "暂停"})
+            _receipt(sh, {item["item_id"]: response})
+            original = bridge._l3_items
+
+            def render(view, episode, candidates, unit_id):
+                if max(candidates[0]["event_turn_indices"]) == 2:
+                    raise L3InputTooLarge(2_000_000)
+                return original(view, episode, candidates, unit_id)
+
+            with patch.object(bridge, "_l3_items", render):
+                l3 = import_l2_and_export_l3(snap, out, judge_model="local")
+            self.assertEqual(l3["input_limit_episodes"], 1)
+            self.assertEqual(l3["scorable_uncached_episodes"], 1)
+            self.assertEqual(l3["decision_work_items"], 1)
+            first, = l3["shards"]
+            group, = json.loads(Path(first["input_path"]).read_text())["items"]
+            _receipt(first, {group["item_id"]: _l3_reply(group)})
+            result = import_l3_and_score(snap, out, judge_model="local", install_id_enabled=False)
+            self.assertEqual(result["status"], "partial")
+            coverage = result["execution_coverage"]
+            self.assertEqual(coverage["l3_selected_episodes"], 2)
+            self.assertEqual(coverage["l3_completed_episodes"], 1)
+            self.assertEqual(coverage["l3_failed_episodes"], 1)
+            report = json.loads((out / "score_report.json").read_text())
+            failure, = report["failed_episodes"]
+            self.assertEqual(failure["decision_cutoff"], 2)
+            self.assertIn("limit", failure["error"])
 
     def test_gui_partial_decision_preserves_other_point_in_same_arc(self):
         with tempfile.TemporaryDirectory() as tmp:

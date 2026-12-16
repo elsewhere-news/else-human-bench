@@ -78,7 +78,7 @@ class Rounding(unittest.TestCase):
 
 class Selection(unittest.TestCase):
     def test_release_defaults_and_small_populations(self):
-        self.assertEqual((SAMPLING_DESIGN_VERSION, DEFAULT_MAX_SESSIONS, DEFAULT_MAX_DECISIONS), (7, 260, 555))
+        self.assertEqual((SAMPLING_DESIGN_VERSION, DEFAULT_MAX_SESSIONS, DEFAULT_MAX_DECISIONS), (8, 260, 555))
         self.assertEqual(design.budgets(1), (260, 555))
         self.assertEqual(design.budgets(140), (260, 555))
         self.assertEqual(design.budgets(141), (260, 554))
@@ -86,6 +86,35 @@ class Selection(unittest.TestCase):
         self.assertEqual(design.budgets(260), (260, 435))
         self.assertEqual(design.budgets(180), (260, 515))
         self.assertEqual(design.budgets(1000), (260, 435))
+
+    def test_size_bands_use_no_outcomes_and_always_keep_positive_support(self):
+        thresholds = [14000, 42000, 98000, 210000, 434000]
+        for band, value in enumerate(thresholds):
+            self.assertEqual(design.length_band(value - 1), band)
+            self.assertEqual(design.length_band(value), band + 1)
+        self.assertEqual(design.length_band(10**9), 5)
+        for invalid in (-1, True, 2.5):
+            with self.assertRaises(ValueError):
+                design.length_band(invalid)
+        blocks = (design.Block(("D1-C1",), ("framing_request",), ("small", "big")),)
+        a, b = design.with_length_bands(blocks, {"big": 500000, "small": 100})
+        self.assertEqual((a.points, b.points), (("small",), ("big",)))
+        sizes = {(k.questions, k.actions): 1 for k in (a, b)}
+        for light in (False, True):
+            mass = design._point_mass(sizes, dict.fromkeys(sizes, 1), light=light)
+            p, q = design._probabilities(sizes, mass, 1).values()
+            self.assertEqual(p + q, 1)
+            self.assertGreater(q, 0)
+            self.assertAlmostEqual(float(q / p), 2 ** -1.5)
+
+    def test_light_and_standard_have_independent_session_designs(self):
+        frame = design.population(rows([1, 4] * 50))
+        for light, expected in ((False, Fraction(3, 2)), (True, Fraction(2))):
+            inclusion = {}
+            draw = design.select_sessions(frame, "x", 50, inclusion=inclusion, light=light)
+            self.assertEqual(len(draw), 50)
+            self.assertEqual(sum(inclusion.values()), 50)
+            self.assertEqual(inclusion["client-1:1"] / inclusion["client-0:0"], expected)
 
     def test_session_selection_is_blind_to_text_actions_and_outcomes(self):
         base = rows([1, 3, 9, 33] * 12)
@@ -113,7 +142,7 @@ class Selection(unittest.TestCase):
             for key, p in selected.items():
                 n = frame[key].turns
                 if n < 600:
-                    self.assertEqual(p, Fraction(11 if n == 1 else 22, 42))
+                    self.assertEqual(p, Fraction(22 if n == 1 else 33, 78))
             union.update(selected)
         self.assertEqual(union, set(frame))
 
@@ -152,7 +181,9 @@ class Selection(unittest.TestCase):
         seen = Counter()
         for seed in range(1200):
             selected = design.select_points(frame, first, blocks, seed, 1)
-            self.assertIn(selected, ({"a": Fraction(2, 3)}, {"b": Fraction(1, 3)}))
+            # Priorities are rounded at 46 bits, then inclusion probabilities are exact.
+            a, b = round(2**47 / 3), round(2**46 / 3)
+            self.assertIn(selected, ({"a": Fraction(a, a+b)}, {"b": Fraction(b, a+b)}))
             seen.update(selected.keys())
         self.assertLess(abs(seen["a"] - 800), 70)
 

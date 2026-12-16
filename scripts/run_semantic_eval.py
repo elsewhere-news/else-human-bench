@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ if str(ROOT) not in sys.path:
 from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
+from semantic import budget, run_usage
 from semantic.canary import DEFAULT_CANARY_CACHE_PATH
 from semantic.model_router import resolve_routed_backends
 from semantic.pipeline import evaluate_snapshot
@@ -31,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="LLM backend (default: auto-detect host coding-plan CLI without silently using paid API keys)",
     )
+    parser.add_argument("--focused-context", action="store_true",
+                        help="Experimental short context with automatic full evidence fallback. Use --no-submission.")
     parser.add_argument("--model", help="Explicit model identifier for both L2 and L3 (overrides auto-routing)")
     parser.add_argument(
         "--codex-judge-only", action=argparse.BooleanOptionalAction, default=None,
@@ -44,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-paid-api",
         action="store_true",
-        help="Allow `auto` mode to fall back to OPENAI_API_KEY / ANTHROPIC_API_KEY if no local coding-plan CLI exists",
+        help="Deprecated. Choose and preview an explicit HTTP backend instead of automatic paid fallback.",
     )
     parser.add_argument(
         "--skip-canary",
@@ -103,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     local.check_arguments(args)
 
+    if args.focused_context and not args.no_submission:
+        parser.error("--focused-context is an evaluation experiment, use --no-submission")
     if args.limit is not None and args.limit < 0:
         parser.error("--limit must be nonnegative")
     if args.max_retries < 1 or args.workers < 1:
@@ -119,6 +125,22 @@ def main(argv: list[str] | None = None) -> int:
 
     from pipeline.snapshot_policy import require_current
     require_current(args.snapshot)
+    try:
+        state = budget.apply(args)
+        with run_usage.recording(args.output, state) as meter:
+            return execute(args, state, meter)
+    except run_usage.BudgetPause as pause:
+        print(json.dumps(pause.event, ensure_ascii=False))
+        return 3
+
+
+def execute(args, state, meter):
+    # Verify the snapshot bytes before any billable calibration, then keep
+    # that exact in-memory image for both selection and evidence assembly.
+    from semantic.context_builder import load_snapshot_sessions
+    snapshot = load_snapshot_sessions(args.snapshot)
+    if snapshot[2] != state["quote"]["snapshot"]:
+        raise ValueError("快照已改变，无法沿用先前预算。")
     decision = resolve_routed_backends(
         backend=args.backend,
         model=args.model,
@@ -129,10 +151,11 @@ def main(argv: list[str] | None = None) -> int:
         allow_paid_api=args.allow_paid_api,
         skip_canary=args.skip_canary,
         canary_cache_path=args.canary_cache,
-        canary_workers=args.workers,
+        canary_workers=args.workers, canary_observer=meter.observer("canary"),
         canary_max_retries=min(2, args.max_retries),
         codex_judge_only=args.codex_judge_only,
     )
+    meter.models = [decision.l2_backend.model_id, decision.l3_backend.model_id]
     routing_meta = redact_data(decision.to_dict())
     if decision.host_harness == "codex_cli":
         routing_meta["codex_worker_profile"] = (
@@ -140,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     exec_mode = "explicit_api" if decision.host_harness in ("openai_http", "anthropic_http") else "local_cli"
     routing_meta["execution_mode"] = exec_mode
+    if args.focused_context:
+        routing_meta["focused_context"] = True
     print(
         f"[router] mode={exec_mode} | "
         f"L2={routing_meta['l2_model']} | L3={routing_meta['l3_model']} | "
@@ -164,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         max_decisions=args.max_decisions,
         force_full=args.full,
         stratified_sample=args.sample_stratified,
-        sample_seed=args.seed,
+        sample_seed=args.seed, budget_state=state, meter=meter, verified_snapshot=snapshot,
         workers=args.workers,
         batch_mode=args.batch,
         cache_path=args.cache,
@@ -173,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         progress_cb=_progress,
     )
     report = bundle["score_report"]
+    meter.completed = report["execution_status"] == "completed"
     comp = report["composite"]
     perf = report.get("performance") or {}
     final_label = f"{comp['final_score_pct']}%" if comp["final_score_pct"] is not None else comp["graduation_status"]
@@ -198,6 +224,12 @@ def main(argv: list[str] | None = None) -> int:
             f"including {(usage.get('canary') or {}).get('attempts', 'unknown')} calibration attempts). "
             "Native token counts do not measure subscription quota."
         )
+    cumulative = meter.summary()
+    total = cumulative["combined"]
+    print(f"[usage] 本轮及补跑累计 {total['attempts']} 次请求，"
+          f"{total['observations']['total_tokens']} 次有完整用量，"
+          f"已知小计 {total['observed_tokens']['total_tokens'] if total['observations']['total_tokens'] else '未知'} token，"
+          f"累计运行 {cumulative['elapsed_seconds']:.0f} 秒，不含报告生成和两次启动间的等待。")
     if not args.no_submission:
         sub_payload, sub_path = build_and_save_submission(
             args.output,

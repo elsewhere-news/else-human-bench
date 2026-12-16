@@ -61,6 +61,8 @@ class ReportDelivery(unittest.TestCase):
         self.assertNotIn("private-error-detail", html)
 
     def prepare_cli(self):
+        from tests.semantic_fixtures import confirm_fixture
+        confirm_fixture(self.snapshot, self.out, "--no-batch", "--workers", "1")
         route = resolve_routed_backends(
             backend="codex_cli", model=self.backend.model_id, reasoning_effort="low", skip_canary=True,
             canary_cache_path=None, backend_factory=lambda _: self.backend, env={}, home_dir=self.root)
@@ -110,6 +112,8 @@ class ReportDelivery(unittest.TestCase):
                 self.assertEqual(self.originals(), original)
 
     def test_host_bridge_exports_once_and_imports_only_bound_reply(self):
+        from tests.semantic_fixtures import confirm_fixture
+        confirm_fixture(self.snapshot, self.out, host=self.backend.model_id)
         l2 = export_l2_shards(self.snapshot, self.out, judge_model=self.backend.model_id)
         _answer_shards(l2, self.backend, "l2_segmentation")
         l3 = import_l2_and_export_l3(self.snapshot, self.out, judge_model=self.backend.model_id)

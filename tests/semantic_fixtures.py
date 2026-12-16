@@ -39,3 +39,27 @@ def bind_local_snapshot(folder):
     (folder / "manifest.json").write_text(json.dumps({
         "project": "else human bench", "source_policy": POLICY, "l1_revision": L1_REVISION, "files": files,
     }), encoding="utf-8")
+
+
+def confirm_fixture(snapshot, output, *extra, mode=None, host=None):
+    """Exercise both real steps without discovering the developer's account."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    from scripts import subagent_bridge
+    from semantic import budget
+    from scripts.submit_anonymous import _record_consent
+    if (output / budget.FILE).exists():
+        return budget.read(output)
+    _record_consent(output, "local_only", None)
+    route = ["--backend", "codex_cli"] if not host else ["--backend", budget.GUI, "--judge-model", host]
+    with patch("semantic.subagent_bridge.detect_available_harnesses", return_value=[]), \
+            contextlib.redirect_stdout(io.StringIO()):
+        subagent_bridge.main(["preflight", "--snapshot", str(snapshot), "--output", str(output),
+                               *route, *(x for x in extra if x not in ("--continue-on-error", "--no-submission"))])
+        info = json.loads((output / "preflight.json").read_text(encoding="utf-8"))["budget"]
+        if info["status"] == "no_model_work":
+            return None
+        subagent_bridge.main(["confirm-budget", "--output", str(output), "--quote-id", info["quote_id"],
+                              "--mode", mode or next(iter(info["options"]))])
+    return budget.read(output)

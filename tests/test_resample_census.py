@@ -159,7 +159,7 @@ class CensusReplay(unittest.TestCase):
         previous = path.read_bytes()
         frame = load_census(self.snapshot, self.full)
         self.assertEqual(frame.coverage["source_sampling_design_version"], 6)
-        self.assertEqual(replay(frame, "1")[1].metadata["sampling_design_version"], 7)
+        self.assertEqual(replay(frame, "1")[1].metadata["sampling_design_version"], 8)
         self.assertEqual(replay_v6(frame, "1")[1].metadata["sampling_design_version"], 6)
         self.assertEqual(path.read_bytes(), previous)
 
@@ -169,7 +169,7 @@ class CensusReplay(unittest.TestCase):
         for direct, field, value in (((), "execution_status", "partial"), (("sampling",), "filtered_run", True),
                                      (("sampling",), "sampling_design_version", 5),
                                      (("sampling",), "sampling_design_version", 6.0),
-                                     (("sampling",), "sampling_design_version", 8),
+                                     (("sampling",), "sampling_design_version", 9),
                                      (("coverage",), "input_limit_turns", 1),
                                      (("composite",), "final_score_pct", 99.5),
                                      (("sampling", "episodes"), "selected_episodes", 15),
@@ -243,8 +243,8 @@ class CensusReplay(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             report = run(self.snapshot, self.full, self.root / "results")
         self.assertTrue(report["joint"]["accepted"])
-        self.assertEqual(report["versions"]["sampling_design_version"], 7)
-        self.assertEqual(report["census"]["source_sampling_design_version"], 7)
+        self.assertEqual(report["versions"]["sampling_design_version"], 8)
+        self.assertEqual(report["census"]["source_sampling_design_version"], 8)
         self.assertEqual((report["session_limit"], report["point_limit"]), (260, 555))
         self.assertEqual(report["joint"]["successes"], REPEATS)
         self.assertEqual(report["d4_coverage"]["direction_only"], 1000)
@@ -279,7 +279,7 @@ class Gate(unittest.TestCase):
                 self.assertEqual((control["sessions"], control["points"]), (140, 555))
                 self.assertEqual((current["sessions"], current["points"]), (260, 435))
         for arm, row, limit, version in ((comparison.CONTROL, control, (140, 555), 6),
-                                         (comparison.CANDIDATE, current, (260, 435), 7)):
+                                         (comparison.CANDIDATE, current, (260, 435), 8)):
             rows = [{**row, "seed": str(i)} for i in range(1000, 2000)]
             summary = comparison.summarize(trial, arm, rows, 1000)
             self.assertEqual(summary["design"], f"design-{version}")

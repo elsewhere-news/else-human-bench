@@ -28,7 +28,7 @@ from semantic.context_builder import (
     SessionView, SnapshotEvidence, build_session_view, index_session_turns, load_snapshot_sessions,
 )
 from semantic.l2_segmenter import valid_l2_episodes
-from semantic.l3_judge import _prepare_decision_input, decision_point_id, group_candidates_by_decision
+from semantic.l3_judge import _prepare_decision_input, _rubric_chars, decision_point_id, group_candidates_by_decision
 from semantic.pipeline import _extract_d5_session_context
 from semantic.repeated_inputs import d5_cue_keys, index_repeated_inputs
 from semantic.sampler import (
@@ -85,7 +85,7 @@ def _verify_report(report, sessions, n_sessions, digest):
     coverage = report["coverage"]
     execution = coverage["execution"]
     source_design = meta["sampling_design_version"]
-    _require(type(source_design) is int and source_design in (CONTROL_DESIGN, SAMPLING_DESIGN_VERSION),
+    _require(type(source_design) is int and source_design in (CONTROL_DESIGN, 7, SAMPLING_DESIGN_VERSION),
              "Incompatible sampling design")
     _require(meta["filtered_run"] is False and meta["policy"] == "full_scorable"
              and meta["total_snapshot_sessions"] == meta["total_input_sessions"] == len(sessions)
@@ -120,7 +120,7 @@ def _verify_unit(record, candidates, visible):
              "Missing, duplicate, invalid or misrouted L3 judgement")
 
 
-def _split(view, l2, l3, unit):
+def _split(view, l2, l3, unit, lengths):
     """Verify the bijection and split work arcs by L2 decision cutoff, never by cited evidence."""
     supplied = _unique(l3["episodes"], lambda ep: ep["ep_uid"])
     points = {}
@@ -133,7 +133,8 @@ def _split(view, l2, l3, unit):
         groups = group_candidates_by_decision(ep, candidates)
         for cutoff, group in groups:
             point = decision_point_id(uid, cutoff)
-            _, _, turns = _prepare_decision_input(view, ep, group)
+            routing, prompt, turns = _prepare_decision_input(view, ep, group)
+            lengths[point] = len(prompt) + _rubric_chars(frozenset(c["check_id"] for c in routing))
             visible.update({c["candidate_id"]: turns for c in group})
             if unit == "decision_point":
                 entry = supplied.pop(point, None)
@@ -169,6 +170,7 @@ class Census:
     baseline: dict
     coverage: dict
     hashes: dict
+    input_lengths: dict[str, int] | None = None
 
 
 def _same_scores(report, computed):
@@ -207,7 +209,7 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     owners = index_session_turns(sessions)
     evidence = SnapshotEvidence(snapshot)
     unit = report["sampling"]["episodes"]["unit"]
-    pairs, candidates, points = {}, {}, {}
+    pairs, candidates, points, lengths = {}, {}, {}, {}
     for session in eligible:
         view = build_session_view(
             sessions, session, owners_by_event=owners, repeated_inputs=repeated, evidence=evidence,
@@ -228,7 +230,7 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
             uid = arc["ep_uid"]
             _require(uid not in candidates, "Duplicate arc identity")
             candidates[uid] = arc["candidate_checks"]
-        points.update(_split(view, arcs, grades, unit))
+        points.update(_split(view, arcs, grades, unit, lengths))
         # Per-draw planning uses only the verified candidate inventory and session identity.
         pairs[key] = (SessionView(view.client, view.session_id, []), arcs)
 
@@ -251,7 +253,7 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     }
     _require(coverage["candidates"] == sum(coverage[k] for k in ("valid_checks", "excluded_model_only", "not_triggered")),
              "Candidate counts do not reconcile")
-    frame = Census(sessions, telemetry, cues, methods, pairs, candidates, points, _scores(report), coverage, hashes)
+    frame = Census(sessions, telemetry, cues, methods, pairs, candidates, points, _scores(report), coverage, hashes, lengths)
     # A second census through the resampling representation must reconcile even
     # when the original evaluation grouped several decision packets per arc.
     check, _, _ = replay(frame, "census", sessions=None, decisions=None)
@@ -259,9 +261,9 @@ def load_census(snapshot: Path, eval_dir: Path) -> Census:
     return frame
 
 
-def replay(frame: Census, seed: str, *, sessions=DEFAULT_MAX_SESSIONS, decisions=_DEFAULT):
+def replay(frame: Census, seed: str, *, sessions=DEFAULT_MAX_SESSIONS, decisions=_DEFAULT, light=False):
     """Run the production sampler, including its dynamic default when no L3 limit is supplied."""
-    return _replay(frame, seed, sessions, decisions, control=False)
+    return _replay(frame, seed, sessions, decisions, control=False, light=light)
 
 
 def replay_v6(frame: Census, seed: str):
@@ -269,9 +271,9 @@ def replay_v6(frame: Census, seed: str):
     return _replay(frame, seed, *CONTROL_LIMITS, control=True)
 
 
-def _replay(frame, seed, sessions, decisions, *, control):
+def _replay(frame, seed, sessions, decisions, *, control, light=False):
     sample_sessions = plan_semantic_sample_v6 if control else plan_semantic_sample
-    first = sample_sessions(frame.sessions, max_sessions=sessions, salt=seed,
+    first = sample_sessions(frame.sessions, max_sessions=sessions, salt=seed, light=light,
                             d5_cues=frame.cues, raw_telemetry=frame.telemetry, _method_index=frame.methods)
     pairs = [frame.pairs[f"{s['client']}:{s['session_id']}"] for s in first.selected_sessions]
     options = {"salt": seed, "_verified_candidates": frame.candidates}
@@ -280,7 +282,7 @@ def _replay(frame, seed, sessions, decisions, *, control):
     if control:
         second = plan_decision_sample_v6(pairs, session_weights=first.session_weights, **options)
     else:
-        second = plan_decision_sample(pairs, session_plan=first, **options)
+        second = plan_decision_sample(pairs, session_plan=first, _input_lengths=frame.input_lengths, **options)
     rows = []
     for view, record in pairs:
         selected = [frame.points[decision_point_id(ep["ep_uid"], cutoff)]

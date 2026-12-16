@@ -14,7 +14,8 @@ if __name__ == "__main__":
 
 from scripts import stress_sampling
 from scripts.replay_sampling_candidate import CANDIDATE, CONTROL, Replay
-from scripts.resample_census import Census, _scores, replay
+from scripts.resample_census import Census, _scores, classify, replay
+from semantic.run_modes import LIGHT_SESSIONS, LIGHT_DECISIONS
 from semantic.candidates import build_candidate_checks
 from semantic.context_builder import SessionView
 from semantic.l3_judge import decision_point_id
@@ -119,12 +120,38 @@ def compare(case, repeats):
     return result
 
 
+def compare_modes(case, repeats):
+    """Hold the history and verdicts fixed. Keep the same seed across budgets."""
+    trial = prepare(case)
+    result = {"case": case, "repeats": repeats}
+    for name, limits in (("standard", trial.limits), ("light", (LIGHT_SESSIONS, LIGHT_DECISIONS))):
+        counts = {"scored": 0, "five_visible": 0, "total_within_3": 0, "joint": 0, "reduced_credit": 0}
+        errors = []
+        for i in range(repeats):
+            report, _, _ = trial.sample(f"fiction-{i}", *limits, light=name == "light")
+            scores = _scores(report)
+            delta, passed = classify(trial.frame.baseline, scores)
+            counts["joint"] += all(passed.values())
+            counts["total_within_3"] += passed["total"]
+            counts["five_visible"] += None not in scores.values()
+            counts["reduced_credit"] += any(d["effective_n"] < 5 for d in report["dimensions"].values())
+            if scores["total"] is not None:
+                counts["scored"] += 1
+                errors.append(delta["total"])
+        counts["total_mean_error_pp"] = round(sum(errors)/len(errors), 3) if errors else None
+        counts["target_passes"] = counts["total_within_3" if name == "light" else "joint"]
+        result[name] = counts
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=1000)
     parser.add_argument("--case", choices=CASES)
+    parser.add_argument("--compare-light", action="store_true", help="Compare both shipping budgets on identical seeds")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("Repeats must be positive")
     for name in ((args.case,) if args.case else CASES):
-        print(json.dumps(compare(name, args.repeats), allow_nan=False), flush=True)
+        fn = compare_modes if args.compare_light else compare
+        print(json.dumps(fn(name, args.repeats), allow_nan=False), flush=True)
