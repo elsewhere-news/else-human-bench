@@ -335,10 +335,13 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             new_l2, = second["shards"]
             with self.assertRaises(ValueError):
                 import_l3_and_score(snap, out, judge_model="alpha")
-            self.assertEqual(import_l2_and_export_l3(snap, out, judge_model="beta")["status"], "needs_retry")
+            retry = import_l2_and_export_l3(snap, out, judge_model="beta")
+            self.assertEqual(retry["status"], "needs_retry")
+            new_l2, = retry["retry_shards"]
             Path(new_l2["output_path"]).write_bytes(Path(old_l2["output_path"]).read_bytes())
             rejection = import_l2_and_export_l3(snap, out, judge_model="beta")
             self.assertIn("binding", str(rejection["errors"]))
+            new_l2, = rejection["retry_shards"]
             new_item, = json.loads(Path(new_l2["input_path"]).read_text())["items"]
             _receipt(new_l2, {new_item["item_id"]: _l2_reply(new_item)})
             second_l3 = import_l2_and_export_l3(snap, out, judge_model="beta")
@@ -355,11 +358,17 @@ class SubagentBridgeEndToEndTests(unittest.TestCase):
             for key in ("run_id", "input_sha256", "judge_model", "prompt_sha256",
                         "snapshot_manifest_sha256", "spec_version", "stage", "shard_id"):
                 with self.subTest(key=key):
+                    new_l3, = reject_l3["retry_shards"]
                     _receipt({**new_l3, "binding": {**new_l3["binding"], key: "wrong"}}, results)
-                    self.assertEqual(import_l3_and_score(snap, out, judge_model="beta")["status"], "needs_retry")
+                    reject_l3 = import_l3_and_score(snap, out, judge_model="beta")
+                    self.assertEqual(reject_l3["status"], "needs_retry")
+                    self.assertIn("binding", str(reject_l3["errors"]))
             # Removing the binding altogether must also fail.
+            new_l3, = reject_l3["retry_shards"]
             Path(new_l3["output_path"]).write_text(json.dumps(results))
-            self.assertEqual(import_l3_and_score(snap, out, judge_model="beta")["status"], "needs_retry")
+            reject_l3 = import_l3_and_score(snap, out, judge_model="beta")
+            self.assertEqual(reject_l3["status"], "needs_retry")
+            new_l3, = reject_l3["retry_shards"]
             _receipt(new_l3, results)
             packet = json.loads(Path(new_l3["input_path"]).read_text())
             packet["items"][0]["prompt"] += "changed"

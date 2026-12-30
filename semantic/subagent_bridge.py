@@ -18,7 +18,7 @@ from pipeline import local_paths as local
 from pipeline.file_lock import exclusive_lock
 from pipeline.redaction import redact_data, redact_text
 
-from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION
+from . import L2_SPEC_VERSION, L3_RUBRIC_VERSION, worker_pages
 from .action_review import (
     MAX_ROWS as REVIEW_MAX_ROWS, JOINT_RULES, METHOD_RULES, OBJECT_RULES, activity_rules, apply_reviews, batch_identity,
     pack_reviews, planned_points, review_prompt, rules_hash as review_rules_hash, validate_review,
@@ -96,7 +96,7 @@ def _json_text(data: Any) -> str:
 def _atomic_replace_text(path: Path, text: str) -> None:
     path = local.artifact(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=path.parent, delete=False) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
     try:
@@ -126,6 +126,14 @@ def _serialized_stage(func):
     @wraps(func)
     def run(snapshot_dir, output_dir, **kwargs):
         with _locked_eval_dir(output_dir) as lock, exclusive_lock(lock):
+            if kwargs.get("budget_state") is not None:
+                # A first-batch estimate may have paused dispatch while this
+                # command was waiting for the bridge lock.
+                from . import budget
+                current = budget.require_active(output_dir, backend=budget.GUI, snapshot=snapshot_dir)
+                if current["quote_hash"] != kwargs["budget_state"]["quote_hash"]:
+                    raise ValueError("Budget changed while waiting. Check the current plan.")
+                kwargs["budget_state"] = current
             return redact_data(func(snapshot_dir, output_dir, **kwargs))
     return run
 
@@ -567,6 +575,12 @@ def _shard_payload(directory: Path, name: str, items: list[dict], stage_binding:
             "output_path": str(local.artifact(directory / f"{name}_out.json")), "items": items}
 
 
+def _page_fields(inp, packet, guide, *, write=None):
+    # An opaque routing label, not a replacement for packet, rules and run verification.
+    code = _digest(["worker-pages-v1", packet["binding"]])[:16]
+    return worker_pages.publish_or_check(inp, packet, guide, code, write=write)
+
+
 def _write_shard(directory: Path, name: str, items: list[dict], stage_binding: dict, soft_max_bytes: int) -> dict:
     inp = local.artifact(directory / f"{name}.json")
     # Digest what is actually sent, including cleaned retry feedback, before first writing any bytes.
@@ -576,11 +590,17 @@ def _write_shard(directory: Path, name: str, items: list[dict], stage_binding: d
     shard = {"shard_id": name, "input_path": str(inp), "output_path": packet["output_path"], "binding": packet["binding"],
              "item_ids": [it["item_id"] for it in packet["items"]], "item_count": len(items),
              "size_kb": round(size / 1024, 1), "needs_multi_read": size > soft_max_bytes}
+    guide = None
     if stage_binding.get("worker_protocol") in (_L3_WORKER_PROTOCOL, _REVIEW_PROTOCOL):
         prompt_path = inp.with_name(f"{name}_prompt.md")
-        _atomic_replace_text(prompt_path, _review_guide(packet["items"]) if stage_binding["worker_protocol"] == _REVIEW_PROTOCOL
-                             else _l3_shard_prompt(packet["items"]))
+        guide = (_review_guide(packet["items"]) if stage_binding["worker_protocol"] == _REVIEW_PROTOCOL
+                 else _l3_shard_prompt(packet["items"]))
+        _atomic_replace_text(prompt_path, guide)
         shard["worker_prompt_path"] = str(prompt_path)
+    elif stage_binding["stage"] == "l2":
+        guide = _worker_guide("l2")
+    if guide and items:
+        shard.update(_page_fields(inp, packet, guide, write=_atomic_replace_text))
     return shard
 
 
@@ -596,8 +616,9 @@ def _round_robin_sessions(items: list[dict]):
             active.append(queue)
 
 
-def _write_shards(odir: Path, items: list[dict], binding: dict, soft_max_bytes: int, max_items: int,
-                  *, prefix: str = "shard", start: int = 0) -> list[dict]:
+def _plan_shards(odir: Path, items: list[dict], binding: dict, soft_max_bytes: int, max_items: int,
+                 *, prefix: str = "shard", start: int = 0) -> list[tuple[Path, str, list[dict]]]:
+    """Compute the actual worker batches before requesting any budget extension."""
     if soft_max_bytes < 1 or max_items < 1:
         raise ValueError("soft_max_bytes and max_items_per_shard must be positive")
     directory = odir / (binding["stage"] + "_shards") / binding["run_id"]
@@ -614,15 +635,21 @@ def _write_shards(odir: Path, items: list[dict], binding: dict, soft_max_bytes: 
             candidate = _shard_payload(directory, name, [*pending, item], binding)
             split = len(_json_text(candidate).encode("utf-8")) > soft_max_bytes
         if split:
-            shards.append(_write_shard(directory, name, pending, binding, soft_max_bytes))
+            shards.append((directory, name, pending))
             pending = []
             session_keys.clear()
         pending.append(item)
         session_keys.add(item["target_key"])
     if pending:
         name = f"{prefix}_{start + len(shards):04d}"
-        shards.append(_write_shard(directory, name, pending, binding, soft_max_bytes))
+        shards.append((directory, name, pending))
     return shards
+
+
+def _write_shards(odir: Path, items: list[dict], binding: dict, soft_max_bytes: int, max_items: int,
+                  *, prefix: str = "shard", start: int = 0) -> list[dict]:
+    plan = _plan_shards(odir, items, binding, soft_max_bytes, max_items, prefix=prefix, start=start)
+    return [_write_shard(folder, name, group, binding, soft_max_bytes) for folder, name, group in plan]
 
 
 def _read_json(path: Path | str):
@@ -630,7 +657,7 @@ def _read_json(path: Path | str):
         return json.load(stream)
 
 
-def _read_shards(manifest: dict, root=None) -> tuple[dict, dict, dict]:
+def _read_shards(manifest: dict, root=None, *, read_only=False) -> tuple[dict, dict, dict]:
     """Only accept packets listed in the active manifest, including its explicitly issued retries."""
     items, results, issues = {}, {}, {}
     for shard in manifest["shards"] + manifest.get("retry_shards", []):
@@ -648,40 +675,57 @@ def _read_shards(manifest: dict, root=None) -> tuple[dict, dict, dict]:
         local.artifact(inp)
         local.artifact(out)
         packet = _read_json(inp)
+        if (not isinstance(packet, dict) or not isinstance(packet.get("items"), list)
+                or not all(isinstance(it, dict) and isinstance(it.get("item_id"), str)
+                           and isinstance(it.get("prompt"), str) for it in packet["items"])):
+            raise ValueError("Invalid exported shard contents.")
         if packet != redact_data(packet):
             raise ValueError("This shard predates credential redaction; re-export the affected stage.")
         expected = {**manifest["binding"], "shard_id": shard["shard_id"], "input_sha256": _digest(packet["items"])}
-        if packet.get("binding") != expected or shard.get("binding") != expected:
+        if (packet.get("shard_id") != shard["shard_id"] or packet.get("binding") != expected
+                or shard.get("binding") != expected):
             raise ValueError("Exported shard was modified or belongs to another run; re-export the stage.")
         ids = {it["item_id"] for it in packet["items"]}
         if ids != set(shard["item_ids"]) or len(ids) != len(packet["items"]):
             raise ValueError("Exported item IDs do not match the manifest.")
         for it in packet["items"]:
             items.setdefault(it["item_id"], it)
+            # A late reply cannot take the place of a re-issued task.
+            if "receipt_id" in shard:
+                results.pop(it["item_id"], None)
+                issues.pop(it["item_id"], None)
         if (inp.name != shard["shard_id"] + ".json" or inp.parent.name != expected["run_id"]
                 or out != inp.with_name(shard["shard_id"] + "_out.json")
                 or packet.get("output_path") != str(out) or local.absolute(inp) != inp or local.absolute(out) != out):
             raise ValueError("GUI receipt path does not match the actively bound shard.")
+        guide = None
         if expected.get("worker_protocol") in (_L3_WORKER_PROTOCOL, _REVIEW_PROTOCOL):
             prompt_path = inp.with_name(f"{shard['shard_id']}_prompt.md")
+            guide = (_review_guide(packet["items"]) if expected["worker_protocol"] == _REVIEW_PROTOCOL
+                     else _l3_shard_prompt(packet["items"]))
             if (shard.get("worker_prompt_path") != str(prompt_path) or local.artifact(prompt_path) != prompt_path
-                    or not prompt_path.is_file() or prompt_path.read_text(encoding="utf-8") != (
-                        _review_guide(packet["items"]) if expected["worker_protocol"] == _REVIEW_PROTOCOL
-                        else _l3_shard_prompt(packet["items"]))):
+                    or not prompt_path.is_file() or prompt_path.read_text(encoding="utf-8") != guide):
                 raise ValueError("Exported worker rules were modified or are missing; re-export the stage.")
+        elif expected["stage"] == "l2":
+            guide = _worker_guide("l2")
+        if "read_paths" in shard or "receipt_id" in shard:
+            if not guide or any(shard.get(k) != v for k, v in _page_fields(inp, packet, guide).items()):
+                raise ValueError("Worker page manifest does not match the active packet.")
         try:
             receipt = _read_json(out)
         except FileNotFoundError:
             continue
         except (ValueError, UnicodeError):
             receipt = None
+        original = receipt
+        receipt = worker_pages.expand_receipt(receipt, packet, shard.get("receipt_id"))
         if not isinstance(receipt, dict) or receipt.get("binding") != expected:
             issues.update(dict.fromkeys(ids, "missing or mismatched receipt binding"))
             continue
         # A GUI worker writes its own file. Only its verified active receipt is
         # eligible for atomic sanitation, even when the worker supplied extra diagnostics.
         clean_receipt = redact_data(receipt)
-        if clean_receipt != receipt:
+        if not read_only and clean_receipt != original:
             _atomic_write_json(out, clean_receipt)
         payload = clean_receipt.get("results")
         if not isinstance(payload, dict) or not ids.issuperset(payload):
@@ -784,6 +828,8 @@ def export_l2_shards(
     budget_state=None,
 ) -> dict[str, Any]:
     """Pack uncached L2 windows into byte- and item-bounded worker packets."""
+    from .dispatch import guard_import
+    guard_import(output_dir, "all")
     if max_items_per_shard < 1 or soft_max_bytes < 1:
         raise ValueError("soft_max_bytes and max_items_per_shard must be positive")
     if max_episodes is not None and max_decisions is not None:
@@ -962,7 +1008,9 @@ def import_l2_and_export_l3(
     budget_state=None,
 ) -> dict[str, Any]:
     """Validate L2 subagent outputs, checkpoint valid sessions to SQLite, export retries or L3 shards."""
+    from .dispatch import guard_import
     odir = local.artifact(output_dir)
+    guard_import(odir, "l2")
     manifest = _read_json(odir / "l2_manifest.json")
     if soft_max_bytes is None:
         soft_max_bytes = manifest["soft_max_bytes"]
@@ -1201,12 +1249,15 @@ def import_l2_and_export_l3(
         "episode_weights": plan.episode_weights,
         "ep_meta": ep_meta,
     }
+    l3_binding["selection_sha256"] = _l3_selection_sha(l3_manifest)
+    batches = _plan_shards(odir, l3_items, l3_binding, soft_max_bytes, max_items_per_shard)
     if budget_state:
         from .run_usage import revise
-        sizes = [len(item["prompt"]) + len(_l3_shard_prompt([item])) for item in l3_items]
-        l3_manifest["budget_update"] = revise(odir, budget_state, len(sizes), sum(sizes))
-    l3_binding["selection_sha256"] = _l3_selection_sha(l3_manifest)
-    l3_manifest["shards"] = _write_shards(odir, l3_items, l3_binding, soft_max_bytes, max_items_per_shard)
+        chars = sum(len(_l3_shard_prompt(group)) + sum(len(it["prompt"]) for it in group)
+                    for _, _, group in batches)
+        l3_manifest["budget_update"] = revise(odir, budget_state, len(l3_items), chars, host_shards=len(batches))
+    l3_manifest["shards"] = [_write_shard(folder, name, group, l3_binding, soft_max_bytes)
+                             for folder, name, group in batches]
     _atomic_write_json(l3_manifest_path, l3_manifest)
     return l3_manifest
 
@@ -1223,7 +1274,9 @@ def import_l3_and_score(
     install_id_enabled: bool = True,
 ) -> dict[str, Any]:
     """Validate L3 outputs, checkpoint to SQLite, aggregate scores, render report & privacy-audited submission."""
+    from .dispatch import guard_import, mark_complete
     odir = local.artifact(output_dir)
+    guard_import(odir, "l3")
     with local.open_read(odir / "l2_episodes.jsonl", encoding="utf-8") as fh:
         l2_records = [json.loads(l) for l in fh if l.strip()]
     l3_manifest = _read_json(odir / "l3_manifest.json")
@@ -1428,6 +1481,7 @@ def import_l3_and_score(
         host_harness=host_harness,
         install_id_enabled=install_id_enabled,
     )
+    mark_complete(odir, l3_manifest, report["execution_status"])
 
     return {
         "status": report["execution_status"],

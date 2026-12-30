@@ -10,6 +10,12 @@
 | 次版本（`1.1.0`） | 增加兼容功能，或调整用户可见的默认评测流程，同时保留现有命令和结果格式。 |
 | 主版本（`2.0.0`） | 旧命令或结果格式无法继续使用，或评测维度及量尺重定义后需要重新校准新旧分数。 |
 
+## v3.6.0 宿主子会话的预算与续跑
+
+感谢 [TinyBai 在 #17 的反馈](https://github.com/elsewhere-news/else-human-bench/issues/17)。`host_subagent` 现在按页提供材料，程序核对短回执并恢复完整绑定。用 `status` 查进度，`resume` 分批领取，`release` 替换已确认停止的任务。预检会提示宿主可能按量收费，可以用第一个正式分片校准用量。详见[宿主派发与续跑](docs/HOST_SUBAGENT.md)。
+
+保留原命令、完整回执和既有判题缓存。旧版未登记任务须先核对宿主状态。采集、抽样、判题、计分和回传版本均不变。
+
 ## v3.5.0 支持 QwenPaw
 
 由 [TinyBai](https://github.com/TinyBai) 在 [#16](https://github.com/elsewhere-news/else-human-bench/pull/16) 贡献。默认发现本机 QwenPaw 工作区的 Console 会话，支持转录数据库和两种旧快照。飞书等外部渠道只统计无法确认归属的记录数量。重新生成回复不增加真人输入次数。
@@ -63,7 +69,7 @@ L4 在判分完成后选取最多三个有证据的失分案例，合并为一�
 
 旧报告缺少标记时显示「抽样口径未记录」。L2 切分规范、L3 判定规则和计分公式分别沿用各自的版本字段。
 
-v3.0 至 v3.3 系列使用抽样口径 7，v3.4 和 v3.5 使用口径 8。匿名统计包在 `submission_meta.bench_versions.sampling_design_version` 记录口径编号。`capability_profile.coverage.sampling` 区分配置上限、抽中数和完成数。
+v3.0 至 v3.3 系列使用抽样口径 7，v3.4 至 v3.6 系列使用口径 8。匿名统计包在 `submission_meta.bench_versions.sampling_design_version` 记录口径编号。`capability_profile.coverage.sampling` 区分配置上限、抽中数和完成数。
 
 - `max_sessions` 是 L2 配置上限。默认值为 260，即使只有 80 场可读会话，仍记录 260，`sampled_sessions` 则为 80。
 - `episodes.unit` 和 `episodes.limit` 是 L3 统计单位和本次适用的上限。默认选满 260 场时记录 `decision_point` 和 435。手动指定上限时记录实际设置。

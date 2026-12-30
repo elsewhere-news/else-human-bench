@@ -22,3 +22,10 @@ run_usage.json
 budget_update.json
 .budget.lock
 .execution.lock
+.bridge.lock
+l2_shards/
+l3_shards/
+action_review_shards/
+l2_manifest.json
+l3_manifest.json
+action_review_manifest.json

@@ -4,6 +4,10 @@
 Subcommands:
   preflight             Check L1 snapshot readiness (low-log / web-only / capture-degraded) & tracks
   confirm-budget        Record the explicit choice for this local preview
+  calibrate-host        Re-estimate from actual usage of the first approved L2 worker(s)
+  status                Inspect the active stage and reservations without consuming receipts
+  resume                Reserve a batch of unclaimed packets and print the worker paths
+  release               Replace a reservation only after its worker is confirmed stopped
   export-canary         Check canary cache or export 20-case synthetic canary prompts for host subagents
   score-canary          Score host-subagent synthetic canary outputs and update persistent SQLite cache
   export-l2             Export cache-aware L2 windows in bounded worker packets
@@ -25,7 +29,7 @@ if str(ROOT) not in sys.path:
 from pipeline import local_paths as local
 from pipeline.cli_diagnostics import RedactingArgumentParser, run_cli
 from pipeline.redaction import redact_data, redact_text
-from semantic import budget, run_usage
+from semantic import budget, dispatch, run_usage
 from semantic.canary import DEFAULT_CANARY_CACHE_PATH
 from semantic.sampler import DEFAULT_MAX_DECISIONS, DEFAULT_MAX_SESSIONS
 from semantic.subagent_bridge import (
@@ -49,6 +53,21 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
 
+def _dispatch_summary(result, enabled):
+    """Keep hundreds of private file paths out of a host's parent context."""
+    if not enabled:
+        return result
+    summary = {k: result[k] for k in (
+        "status", "retry_stage", "total_sessions", "cached_sessions", "total_work_items",
+        "total_episodes", "cached_episodes", "input_limit_episodes", "decision_work_items", "budget_update",
+    ) if k in result}
+    if "binding" in result:
+        summary.update(run_id=result["binding"]["run_id"], stage=result["binding"]["stage"])
+    summary["shard_count"] = len(result.get("retry_shards", result.get("shards", [])))
+    summary["next"] = "status"
+    return summary
+
+
 def execute(argv):
     parser = RedactingArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -59,6 +78,10 @@ def execute(argv):
 
     p_pre.add_argument("--backend", default="auto", choices=("auto", *budget.SUBSCRIPTIONS, *budget.PAID, budget.GUI))
     p_pre.add_argument("--judge-model", help="Host model for native GUI dispatch")
+    p_pre.add_argument("--host-billing", choices=("unknown", "api", "subscription"),
+                       help="How the host bills its own child sessions, if known")
+    p_pre.add_argument("--host-overhead-tokens", type=int,
+                       help="Known fixed context tokens per host child session, excluding its task")
     p_pre.add_argument("--quota-reference", type=Path, help="Previous exclusive Codex evaluation directory")
     p_pre.add_argument("--read-quota", action="store_true", help="Read Codex time windows without a model turn")
     p_pre.add_argument("--model")
@@ -76,6 +99,27 @@ def execute(argv):
     p_confirm.add_argument("--output", type=Path, required=True)
     p_confirm.add_argument("--quote-id", required=True)
     p_confirm.add_argument("--mode", required=True, choices=("standard", "light", "custom", "full", "continue", budget.STOP))
+
+    p_host = sub.add_parser("calibrate-host", help="Update the budget using completed L2 child sessions")
+    p_host.add_argument("--output", type=Path, required=True)
+    p_host.add_argument("--quote-id", required=True, help="ID of the original approved estimate")
+    p_host.add_argument("--run-id", required=True, help="Active L2 run ID from status or resume")
+    p_host.add_argument("--sample-shards", type=int, required=True, help="First N initial L2 shards")
+    p_host.add_argument("--sample-tokens", type=int, required=True, help="Total usage of these N full sessions")
+    p_host.add_argument("--elapsed-seconds", type=float, help="Sum of individual session durations")
+
+    for action in ("status", "resume", "release"):
+        progress = sub.add_parser(action)
+        progress.add_argument("--output", type=Path, required=True)
+        progress.add_argument("--stage", choices=("l2", "action_review", "l3"),
+                              help="Require this specific stage to still be active")
+        if action == "resume":
+            progress.add_argument("--limit", type=int, default=1, help="Maximum new reservations")
+            progress.add_argument("--confirmed-idle", action="store_true",
+                                  help="Include legacy untracked work after checking no worker is running")
+        if action == "release":
+            progress.add_argument("--claim-id", required=True,
+                                  help="Reservation of a worker confirmed stopped by the host")
 
     p_ec = sub.add_parser("export-canary")
     p_ec.add_argument("--output", type=Path, required=True)
@@ -132,6 +176,9 @@ def execute(argv):
     p_sc3.add_argument("--export-review", action="store_true",
                        help="Offer one short explanation request after the local report is saved")
     p_sc3.add_argument("--no-install-id", action="store_true", help="Omit the anonymous installation deduplication hash")
+    for stage in (p_l2, p_l3, p_sc3):
+        stage.add_argument("--summary-only", action="store_true",
+                           help="Print counts instead of dispatch paths. Use status and resume for batches.")
 
     args = parser.parse_args(argv)
     local.check_arguments(args)
@@ -146,6 +193,25 @@ def execute(argv):
 
     if args.cmd == "confirm-budget":
         print(json.dumps(budget.confirm(args.output, args.quote_id, args.mode), ensure_ascii=False))
+        return 0
+
+    if args.cmd == "calibrate-host":
+        res = run_usage.calibrate_host(args.output, args.quote_id, args.sample_shards, args.sample_tokens,
+                                       args.elapsed_seconds, args.run_id)
+        print(json.dumps(redact_data(res), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd in {"status", "resume", "release"}:
+        if args.cmd == "status":
+            res = dispatch.status(args.output, stage=args.stage)
+        else:
+            budget.require_active(args.output, backend=budget.GUI)
+            if args.cmd == "resume":
+                res = dispatch.resume(args.output, stage=args.stage, limit=args.limit,
+                                      confirmed_idle=args.confirmed_idle)
+            else:
+                res = dispatch.release(args.output, stage=args.stage, claim_id=args.claim_id)
+        print(json.dumps(redact_data(res), ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "export-canary":
@@ -198,7 +264,7 @@ def execute(argv):
             sample_seed=args.seed, budget_state=state,
         )
         compact = {k: v for k, v in manifest.items() if k not in ("session_meta", "session_weights")}
-        print(json.dumps(redact_data(compact), ensure_ascii=False, indent=2))
+        print(json.dumps(redact_data(_dispatch_summary(compact, args.summary_only)), ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "import-l2-export-l3":
@@ -214,7 +280,7 @@ def execute(argv):
             allow_partial=args.allow_partial,
         )
         compact = {k: v for k, v in res.items() if k not in ("ep_meta", "episode_weights")}
-        print(json.dumps(redact_data(compact), ensure_ascii=False, indent=2))
+        print(json.dumps(redact_data(_dispatch_summary(compact, args.summary_only)), ensure_ascii=False, indent=2))
         return 2 if res.get("status") == "needs_retry" else 0
 
     if args.cmd == "import-l3-score":
@@ -231,7 +297,7 @@ def execute(argv):
             install_id_enabled=not args.no_install_id,
         )
         if res.get("status") == "needs_retry":
-            print(json.dumps(redact_data(res), ensure_ascii=False, indent=2))
+            print(json.dumps(redact_data(_dispatch_summary(res, args.summary_only)), ensure_ascii=False, indent=2))
             return 2
 
         if args.build_html:

@@ -37,6 +37,29 @@ python3 -B scripts/run_semantic_eval.py --snapshot "$SNAP_DIR" --output "$EVAL_D
 - 从旧版升级时，先用旧版完成已开始的运行。新流程在首个模型请求前检查本机确认记录、快照和配置。历史报告仍可离线重建。主动更换评测通道时另建评测目录，沿用原快照和明确的分享选择，仅重新确认新预算。
 - 预算确认不授予上传权限，分享选择也不能触发评测。暂停、退出或超预算时不要把未完成结果作为正式回传。
 
+## 宿主子会话的额外开销
+
+使用 `host_subagent` 时，计费方式由宿主决定。每次新建子会话，宿主都可能重新加载工作区文档、MCP 工具说明和技能。读取分片、写文件等工具往返也可能多次消耗上下文。预检默认显示计费方式未知，用量与耗时参考本地订阅 CLI，实际可能超过估算上沿数倍。请在确认档位前核对宿主是否按量收费。有精简配置时可只给 worker 开放本次读写所需的工具和材料。
+
+若已知宿主按 API 计费，可在 `preflight` 加 `--backend host_subagent --judge-model "$JUDGE_MODEL" --host-billing api`。已确认是订阅时用 `--host-billing subscription`。这个参数只说明宿主计费方式，不会切换后端、获取密钥或代替用户确认。
+
+如果能单独量出每个子会话的固定上下文，可在预检加 `--host-overhead-tokens N`。程序用这个数和请求本身的预留量替代 CLI 参考开销。首轮输入还可能包含具体任务材料，不能直接当作固定上下文。缺少独立读数时，省略该参数，优先按下面的方法实测。
+
+### 先完成一个正式分片
+
+1. 在用户确认档位、完成探针步骤并导出 L2 后，先运行 `python3 -B scripts/subagent_bridge.py resume --output "$EVAL_DIR" --stage l2 --limit 1`，只派发返回的第一个分片。保留 `run_id`。该分片会参与正式评测，后续无需重派。
+2. 收到完整回执后，若宿主能报告这整个子会话的用量，将清单中第一个分片的实测总 token 记作 `SAMPLE_TOKENS`。包括全部模型轮次、工具往返和输出，已经计入输入的缓存不要加第二次。不要混入父会话、探针或其他任务。用最初确认档位的预检编号执行下列命令。
+
+```sh
+python3 -B scripts/subagent_bridge.py calibrate-host --output "$EVAL_DIR" \
+  --quote-id "$QUOTE_ID" --run-id "$RUN_ID" --sample-shards 1 --sample-tokens "$SAMPLE_TOKENS"
+```
+
+3. 若首批是清单前 N 片，填 `--sample-shards N` 和这 N 个子会话的用量合计。可另传 `--elapsed-seconds`，填各子会话各自用时之和。并行派发时不要用整批起止时间之差。程序核对本次预算、快照、L2 清单与样本回执，确认这些分片都已返回并与派发任务匹配。校准不读取宿主日志或调用模型。回执缺失、已换批次或无法取得实测量时，不要编造用量。请说明无法校准及可能超支的风险，再决定是否继续。
+4. 查看 `projected_tokens`。若返回 `needs_budget_confirmation`（退出码 3），先停止新派发并询问用户。用新返回的编号执行 `python3 -B scripts/subagent_bridge.py confirm-budget --output "$EVAL_DIR" --quote-id "$NEW_ID" --mode continue`。若用户选择停止，将 `continue` 改为 `stats_only`。继续后用 `resume` 领取剩余任务。重复提交相同样本不会重复计入。
+
+校准只实测清单前 N 片，`observed_scope=l2_sample`。样本按原值计一次。其余切分、复核和判分分别在参考估计与按样本均值推算的用量之间取较高值，不重复加固定上下文。探针和报告保留原预算。判分先按每个决策点独立派发预留。切分后使用实际合包数量 `pending_shards` 重算子会话开销，`pending_decisions` 单列待判点数。没有整个阶段的用量回执时，`observed_tokens` 留空，样本总量单列为 `sample_tokens`。样本长短、并行度和重试都会影响估计，用量倍数不能直接换算成费用倍数。详见[进度查询与续跑](HOST_SUBAGENT.md)。
+
 ## 预估依据
 
 这是规划参考。实际工作量受语言、模型、缓存、并发和限流影响。两端都用正式种子、可读会话名单、长会话分窗和短会话合包规则估计规模。桌面端实际分片还受字节和工作项上限影响。
@@ -45,7 +68,7 @@ python3 -B scripts/run_semantic_eval.py --snapshot "$SNAP_DIR" --output "$EVAL_D
 2. **校准与动作复核。** 为一次冷启动校准预留约 45 万 token，按入选会话与轮数估算动作复核包数。已有有效缓存会减少请求，探针失败和模型升级可能增加请求。
 3. **判分。** 在不知道具体题目之前，以可读轮数的 55% 作为判分点数量参考，受决策点上限约束。按请求密度估计证据长度。切分完成后，按实际候选、决策截止轮、规则与缓存命中重算待判的请求量。
 4. **耗时。** 以订阅 CLI 的成功请求为参考，考虑同一场分窗串行、不同会话并行以及复核与判分的先后关系。预留材料准备、校准和报告时间。区间来自情景假设，并非经过多人校准的置信区间。具体系数见 [cost_model.py](../semantic/cost_model.py)。
-5. **超出预估。** 切分后若已观测用量加待判估计超过上沿，程序在发出或导出新判分任务前暂停，退出码 3，状态 `needs_budget_confirmation`。桌面端没有原生用量回执时，已用部分按预估计入。说明 `observed_tokens`、`remaining_tokens_estimate`、`previous_high` 与 `proposed_high`，等用户确认。用新的 `quote_id` 和 `continue` 或 `stats_only` 重做确认。选择继续时重跑暂停的原命令，按已验证回执续跑。上沿是复核触发点，不能作为实时硬性费用上限。未返回用量的调用、重试或模型输出都可能产生额外消耗。
+5. **超出预估。** 切分后若已观测用量加待判估计超过上沿，程序在发出或导出新判分任务前暂停，退出码 3，状态 `needs_budget_confirmation`。桌面端没有原生用量回执时，已用部分按预估计入，有校准样本时沿用更新后的估计。说明 `observed_tokens`、`remaining_tokens_estimate`、`previous_high` 与 `proposed_high`，等用户确认。用新的 `quote_id` 和 `continue` 或 `stats_only` 重做确认。选择继续时重跑暂停的原命令，按已验证回执续跑。上沿是复核触发点，不能作为实时硬性费用上限。未返回用量的调用、重试或模型输出都可能产生额外消耗。
 
 ## 订阅额度和按量 API
 
@@ -73,6 +96,6 @@ python3 -B scripts/run_semantic_eval.py --snapshot "$SNAP_DIR" --output "$EVAL_D
 用同一批虚构记录复核，不读取个人日志或调用模型。
 
 ```sh
-python3 -B -m unittest tests.test_run_budget tests.test_focused_context
+python3 -B -m unittest tests.test_run_budget tests.test_host_budget tests.test_focused_context
 python3 -B scripts/stress_sampling_candidate.py --compare-light --repeats 1000
 ```

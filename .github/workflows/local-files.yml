@@ -42,3 +42,4 @@ jobs:
           tests.test_claude_chat tests.test_desktop_sources tests.test_legacy_credential_audit
           tests.test_report_delivery tests.test_run_budget tests.test_focused_context
           tests.test_two_stage_pipeline tests.test_codex_judge_profile tests.test_qwenpaw
+          tests.test_worker_pages tests.test_host_budget tests.test_host_dispatch tests.test_host_workflow
