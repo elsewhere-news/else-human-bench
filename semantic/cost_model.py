@@ -27,7 +27,11 @@ def _l2_inputs(views, batch):
         yield [w["request_chars"] for w in chunks], len({i for w in chunks for i in w["indices"]})
 
 
-def estimate(views, *, points, workers, batch, probe=True, api=False):
+def expected_reviews(sessions, turns):
+    return min(turns, math.ceil(sessions * .22 + turns * .005))
+
+
+def estimate(views, *, points, workers, batch, probe=True, api=False, host_overhead=None):
     """Forecast before any events have been inferred. A cap is not a call count."""
     sizes = list(_l2_inputs(views, batch))
     lengths = [n for group, _ in sizes for n in group]
@@ -37,22 +41,27 @@ def estimate(views, *, points, workers, batch, probe=True, api=False):
     # The CLI injects its own worker instructions. An explicit HTTP request
     # has only the schema and the caller's instructions. Other hosts use a
     # labelled reference workload until receipts are available.
-    overhead = 1_200 if api else 13_500
+    # A measured host context replaces the CLI allowance. Keep the bare
+    # request framing and completion reserves, independently of who bills it.
+    context = host_overhead or 0
+    bare = api or host_overhead is not None
+    overhead = 1_200 + context if bare else 13_500
     l2 = round(sum(overhead + .31 * n for n in lengths) + 100 * turns)
-    review_calls = min(turns, math.ceil(len(views) * .22 + turns * .005))
-    review = review_calls * (6_000 if api else 15_000)
+    review_calls = expected_reviews(len(views), turns)
+    review = review_calls * (6_000 + context if bare else 15_000)
     decisions = min(points if points is not None else turns, math.ceil(turns * .55))
     # Most points cover a few turns. Limit the effect of long transcripts on
     # the central estimate, leave ample room in the upper scenario.
     avg = sum(lengths) / max(1, turns)
-    per_point = round((2_200 if api else 12_000) + min(80_000, 1.8 * avg))
+    per_point = round((2_200 + context if bare else 12_000) + min(80_000, 1.8 * avg))
     l3 = decisions * per_point
-    probe_tokens = (150_000 if api else CALIBRATION) if probe else 0
+    probe_tokens = (150_000 if api else CALIBRATION + 2 * context) if probe else 0
+    report = REPORT_ALLOWANCE + context
     subtotal = l2 + review + l3
-    center = probe_tokens + subtotal + REPORT_ALLOWANCE
+    center = probe_tokens + subtotal + report
     # Cached probes can cost zero; the upper scenario allows extra attempts.
     low = math.floor(.65 * (l2 + review) + .45 * l3)
-    high = math.ceil(1.65 * (l2 + review) + 1.85 * l3 + 2 * probe_tokens + REPORT_ALLOWANCE)
+    high = math.ceil(1.65 * (l2 + review) + 1.85 * l3 + 2 * probe_tokens + report)
     # Parallelism reduces wall time between sessions but windows within a
     # session are sequential. 12 is the fastest reference profile we have.
     lanes = min(12, workers)
@@ -65,7 +74,7 @@ def estimate(views, *, points, workers, batch, probe=True, api=False):
         "l2_input_chars": sum(lengths), "longest_session_requests": longest,
         "l3_expected_requests": decisions, "l3_decision_limit": points,
         "components": {"l2": l2, "review": review, "l3": l3, "calibration": probe_tokens,
-                       "report": REPORT_ALLOWANCE},
+                       "report": report},
         "tokens": {"low": low, "reference": center, "high": high},
         "minutes": {"low": max(1, math.floor(mins * .65)), "reference": math.ceil(mins),
                     "high": math.ceil(mins * 1.9)},
@@ -102,6 +111,18 @@ def _window(minutes):
 
 def preview_text(quote):
     lines = []
+    if quote["backend"] == "host_subagent":
+        lines.append({
+            "api": "宿主按 API 用量计费。启动子会话可能产生额外费用。",
+            "subscription": "宿主使用订阅，模型请求会消耗订阅额度。",
+            "unknown": "无法确认宿主的计费方式，子会话可能按 API 用量收费。请先核对宿主配置。",
+        }[quote["billing"]])
+        context = quote.get("host_overhead_tokens")
+        lines.append("每个子会话都可能重新加载工作区文档、工具说明和技能。" + (
+            "当前用量只按订阅 CLI 估算，实际用量和耗时可能高出数倍。"
+            if context is None else f"已按每个新子会话 {_amount(context)} token 的固定上下文估算。"))
+        lines.append("建议确认预算后先跑一片，用整个子会话的实测总量校准，再批量派发。"
+                     "没有宿主用量时，系统无法自动发现实际超支。")
     for mode, item in quote["options"].items():
         budget = item["tokens"]
         t = item["minutes"]
@@ -131,7 +152,7 @@ def preview_text(quote):
         lines.append("这批记录较少，三档预计覆盖相同，轻量可能不会节省用量。")
     if quote["backend"] in ("openai_http", "anthropic_http"):
         lines.append("已指定按量计费 API。实际费用取决于服务、缓存、推理输出和重试。")
-    else:
+    elif quote["backend"] != "host_subagent":
         for window in quote["windows"]:
             reset = datetime.fromtimestamp(window["reset_at"]).astimezone().strftime("%m-%d %H:%M %Z")
             lines.append(f"{_window(window['minutes'])}窗口剩余 {window['remaining_pct']:g}%，{reset} 重置。")

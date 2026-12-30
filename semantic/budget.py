@@ -135,6 +135,13 @@ def prepare(args, preflight, sessions, telemetry, manifest):
     backend = args.backend
     if backend == "auto":
         backend = next(iter(preflight["local_cli_harnesses"]), GUI)
+    host_billing = getattr(args, "host_billing", None)
+    host_overhead = getattr(args, "host_overhead_tokens", None)
+    if backend != GUI and (host_billing is not None or host_overhead is not None):
+        raise ValueError("仅 host_subagent 支持宿主计费方式和固定开销。")
+    if host_billing not in (None, "unknown", "api", "subscription") or (
+            host_overhead is not None and (type(host_overhead) is not int or not 0 <= host_overhead <= 2**53 - 1)):
+        raise ValueError("请检查宿主计费方式，固定开销须为非负整数。")
     if args.quota_reference and not (backend == "codex_cli" and args.read_quota):
         raise ValueError("请在 Codex 订阅预检时用 --read-quota 核对历史窗口。")
     if backend == GUI and args.focused_context:
@@ -142,7 +149,8 @@ def prepare(args, preflight, sessions, telemetry, manifest):
     if backend == GUI and not args.judge_model:
         # Just discovering a GUI track should not require a model request.
         return {"status": "needs_host_model", "backend": GUI,
-                "message_zh": "请先确定当前宿主模型，用 --judge-model 指定后重新预检。"}
+                "message_zh": "请用 --judge-model 指定宿主模型。先核对是否按用量收费，"
+                              "已知时可加 --host-billing api 或 subscription 重新预检。"}
     if backend in PAID and not (args.model or (args.l2_model and args.l3_model)):
         raise ValueError("按量 API 预检须显式指定两阶段的模型。")
     filtered = _selected(args, sessions)
@@ -156,6 +164,8 @@ def prepare(args, preflight, sessions, telemetry, manifest):
              "gui_model": _hash(args.judge_model) if backend == GUI else None,
              "read_quota": bool(backend == "codex_cli" and args.read_quota),
              "options": {}, "windows": [], "created": int(time.time())}
+    if backend == GUI:
+        quote.update(billing=host_billing or "unknown", host_overhead_tokens=host_overhead)
     evidence = SnapshotEvidence(args.snapshot)
     owners = index_session_turns(sessions)
     repeated = index_repeated_inputs(sessions)
@@ -178,6 +188,7 @@ def prepare(args, preflight, sessions, telemetry, manifest):
         points = (None if full or args.max_episodes else LIGHT_DECISIONS if kind == "light"
                   else args.max_decisions or decision_limit(len(views)))
         item = estimate(views, points=points, workers=args.workers, api=backend in PAID,
+                        host_overhead=host_overhead,
                         batch=args.max_items_per_shard > 1 if backend == GUI else args.batch,
                         probe=backend == GUI or not args.skip_canary)
         if not item["l2_requests"]:
@@ -201,7 +212,9 @@ def prepare(args, preflight, sessions, telemetry, manifest):
             previous = read(args.output, required=False)
             if previous and previous["choice"] is not None:
                 if (previous["quote"]["config"] != quote["config"]
-                        or previous["quote"]["snapshot"] != manifest):
+                        or previous["quote"]["snapshot"] != manifest
+                        or (host_overhead is not None and previous["quote"].get("host_overhead_tokens") != host_overhead)
+                        or (host_billing is not None and previous["quote"]["billing"] != host_billing)):
                     raise ValueError("已有选择与本次预检不匹配，请在新评测目录重新预检。")
                 return public(previous)
             save(args.output / FILE, {"schema": SCHEMA, "quote": quote, "quote_hash": _hash(quote), "choice": None})
@@ -214,10 +227,17 @@ def public(state):
     if state.get("choice") == STOP:
         return {"status": "stopped", "choice": STOP, "message_zh": "已停止后续评测，仅保留本地统计。"}
     quote = state["quote"]
+    host, message = {}, quote["message_zh"]
+    if quote["backend"] == GUI:
+        # In older quotes the subscription flag was a default, not a verified account type.
+        host = {"billing": quote["billing"] if "host_overhead_tokens" in quote else "unknown",
+                "host_overhead_tokens": quote.get("host_overhead_tokens")}
+        if "host_overhead_tokens" not in quote:
+            message = preview_text({**quote, **host})
     return {"status": "awaiting_confirmation" if state["choice"] is None else
             "stopped" if state["choice"] == STOP else "approved",
             "choice": state["choice"], "quote_id": quote["id"], "backend": quote["backend"],
-            "message_zh": quote["message_zh"], "windows": quote["windows"],
+            "message_zh": message, "windows": quote["windows"], **host,
             "options": {mode: {k: v for k, v in item.items() if k != "roster"}
                         for mode, item in quote["options"].items()}}
 

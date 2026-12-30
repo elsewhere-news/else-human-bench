@@ -11,6 +11,7 @@ import time
 
 from pipeline import local_paths as local
 from . import budget
+from .cost_model import expected_reviews
 from .llm_client import summarize_usage
 from .quota import read_meter, window_cost
 
@@ -131,7 +132,14 @@ def recording(folder, state, *, report=False):
 
 def estimate_remaining(state, pending, chars):
     """Reprice the actual outstanding decision prompts, independently of the original sample cap."""
-    overhead = 1_500 if state["quote"]["billing"] == "api" else 12_000
+    quote = state["quote"]
+    if quote.get("backend") == budget.GUI:
+        context = quote.get("host_overhead_tokens")
+        overhead = 12_000 if context is None else 2_200 + context
+        # Each sampled total already includes the host context and tool calls.
+        average = state.get("host_sample", {}).get("tokens_per_shard", 0)
+        return max(round(overhead * pending + chars * .34), average * pending)
+    overhead = 1_500 if quote["billing"] == "api" else 12_000
     return round(overhead * pending + chars * .34)
 
 
@@ -141,12 +149,95 @@ class BudgetPause(Exception):
         super().__init__("本次用量预计超出预检区间。已保留检查点，请先确认追加预算。")
 
 
-def revise(folder, state, pending, chars, *, observed=None, windows=None, elapsed=0):
+def calibrate_host(folder, quote_id, sample_shards, sample_tokens, elapsed_seconds=None, run_id=None):
+    """Project a whole-session sample from already dispatched, bound L2 shards."""
+    from .dispatch import _active, _authorize
+    from .subagent_bridge import _read_shards
+    if (any(type(n) is not int or not 0 < n <= 2**53 - 1 for n in (sample_shards, sample_tokens))
+            or elapsed_seconds is not None and (type(elapsed_seconds) not in (int, float)
+                                                 or not 0 < elapsed_seconds <= 2**53 - 1)):
+        raise ValueError("请提供有效的首批分片数、实测总 token 和可选的总用时。")
+    folder = local.artifact(folder)
+    # Same lock order as export/import. No model, host history or new dispatch.
+    with budget.lock(folder, ".bridge.lock"), budget.lock(folder):
+        manifest, _ = _active(folder, "l2")
+        state = _authorize(folder, manifest, manifest)
+        if not state:
+            raise ValueError("请先确认本次宿主评测预算。")
+        quote = state["quote"]
+        if quote["id"] != quote_id:
+            raise ValueError("请使用本次确认档位时的预检编号。")
+        binding = manifest["binding"]
+        shards = manifest["shards"]
+        if (manifest.get("sampling_meta", {}).get("run_mode") != state["choice"]
+                or run_id is not None and binding["run_id"] != run_id):
+            raise ValueError("分片与已确认的预算或本次派发不匹配，请核对 L2 清单。")
+        if sample_shards > len(shards):
+            raise ValueError("样本数超过本次首派 L2 分片数。")
+        first = {**manifest, "shards": shards[:sample_shards], "retry_shards": []}
+        items, results, issues = _read_shards(first, root=folder, read_only=True)
+        if any(key in items for retry in manifest.get("retry_shards", []) for key in retry["item_ids"]):
+            raise ValueError("首批任务已补派，不能用被替换的回执校准预算。")
+        if (issues or not items or items.keys() != results.keys()
+                or not all(isinstance(value, dict) for value in results.values())):
+            raise ValueError("清单前 N 片的回执缺失或绑定不符，无法用样本校准。请先核对派发进度。")
+
+        sample = {"run_id": binding["run_id"], "sample_shards": sample_shards,
+                  "sample_tokens": sample_tokens, "sample_seconds": elapsed_seconds}
+        prior = state.get("host_sample")
+        if prior:
+            if any(prior[key] != value for key, value in sample.items()):
+                raise ValueError("本次运行已校准，请勿用另一批用量覆盖首批样本。")
+            return {**prior["update"], "status": "budget_update", "already_applied": True}
+
+        plan = quote["options"][state["choice"]]
+        parts = plan["components"]
+        # Fit a conservative scenario to full child-session totals, never
+        # interpret a first prompt or the sample average as pure overhead.
+        mean = math.ceil(sample_tokens / sample_shards)
+        reviews = expected_reviews(plan["sessions"], plan["readable_turns"])
+        decisions = plan["l3_expected_requests"]
+        left = len(shards) - sample_shards
+        l2 = sample_tokens + left * max(mean, math.ceil(parts["l2"] / plan["l2_requests"]))
+        other = parts["calibration"] + parts["report"] + max(parts["review"], mean * reviews)
+        projected = l2 + other + max(parts["l3"], mean * decisions)
+        ceiling = state.get("approved_high", plan["tokens"]["high"])
+        notice = {
+            "status": "budget_update", "stage": "host_sample", "sample_shards": sample_shards,
+            "sample_tokens": sample_tokens, "tokens_per_shard": mean, "l2_shards": len(shards),
+            "observed_tokens": sample_tokens, "observed_scope": "l2_sample",
+            "projected_tokens": projected, "remaining_tokens_estimate": projected - sample_tokens,
+            "previous_high": ceiling,
+            "message_zh": "只实测了首批 L2 子会话。其余用量按样本与参考估算中较高者预留，"
+                          "判分暂按每个决策点独立派发。合包、材料长度和重试都会影响结果。",
+        }
+        if elapsed_seconds is not None:
+            lanes = min(quote["workers"], 12)
+            waves = sum(math.ceil(n / lanes) for n in (left, reviews, decisions))
+            notice["remaining_minutes_estimate"] = math.ceil(waves * elapsed_seconds / sample_shards / 60)
+        pause = projected > ceiling
+        state["host_sample"] = {**sample, "tokens_per_shard": mean,
+                                "pre_l3_estimate": l2 + other, "update": notice.copy()}
+        if pause:
+            notice.update(status="needs_budget_confirmation", quote_id=secrets.token_hex(8),
+                          proposed_high=math.ceil(projected * 1.3))
+            state["revision"] = notice
+        budget.save(folder / budget.FILE, state)
+        budget.save(folder / "budget_update.json", notice)
+        if pause:
+            raise BudgetPause(notice)
+        return notice
+
+
+def revise(folder, state, pending, chars, *, observed=None, windows=None, elapsed=0, host_shards=None):
     """Do not export any L3 job if the new estimate exceeds the approved range."""
     quote = state["quote"]
     plan = quote["options"][state["choice"]]
-    remaining = estimate_remaining(state, pending, chars)
-    spent = observed if observed is not None else plan["tokens"]["reference"] - plan["components"]["l3"]
+    calls = pending if host_shards is None else host_shards
+    remaining = estimate_remaining(state, calls, chars)
+    sample = state.get("host_sample")
+    prior = sample["pre_l3_estimate"] if sample else plan["tokens"]["reference"] - plan["components"]["l3"]
+    spent = observed if observed is not None else prior
     projected = spent + remaining
     ceiling = state.get("approved_high", plan["tokens"]["high"])
     pause = bool(pending and projected > ceiling)
@@ -154,13 +245,20 @@ def revise(folder, state, pending, chars, *, observed=None, windows=None, elapse
               "pending_decisions": pending, "remaining_tokens_estimate": remaining,
               "observed_tokens": observed, "projected_tokens": projected,
               "elapsed_seconds": elapsed, "window_projection": windows or [],
-              "remaining_minutes_estimate": math.ceil(pending / min(12, quote["workers"])) / 5}
+              "remaining_minutes_estimate": math.ceil(calls / min(12, quote["workers"])) / 5}
+    if host_shards is not None:
+        notice["pending_shards"] = host_shards
+    if sample:
+        notice.update(sample_shards=sample["sample_shards"], sample_tokens=sample["sample_tokens"])
+        if sample["sample_seconds"]:
+            waves = math.ceil(calls / min(quote["workers"], 12))
+            notice["remaining_minutes_estimate"] = math.ceil(waves * sample["sample_seconds"] / sample["sample_shards"] / 60)
     if windows:
         notice["quota_note_zh"] = "假设同期没有其他用量、缓存和模型构成相近，按本段实测变化估算剩余请求占整窗的百分点。"
     if pause:
         with budget.lock(folder):
-            current = budget.read(folder)
-            if current["quote_hash"] != state["quote_hash"]:
+            current = budget.require_active(folder)
+            if current != state:
                 raise ValueError("预算已变更。")
             notice.update(quote_id=secrets.token_hex(8), previous_high=ceiling, proposed_high=math.ceil(projected * 1.3))
             current["revision"] = notice
